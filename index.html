@@ -1,0 +1,1309 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BaseBallScore Pro - 通算成績・データ集計アプリ</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
+  <style>
+    body { background-color: #0b140e; color: #e2e8f0; font-family: sans-serif; }
+    .drop-active { border-color: #f59e0b !important; background-color: rgba(245, 158, 11, 0.12) !important; }
+    th.sortable { cursor: pointer; user-select: none; }
+    th.sortable:hover { background-color: #064e3b; color: #fcd34d; }
+  </style>
+</head>
+<body class="p-3 sm:p-5 max-w-7xl mx-auto">
+
+  <!-- ヘッダー -->
+  <header class="flex flex-wrap justify-between items-center border-b border-emerald-900 pb-3 mb-4 gap-2">
+    <div>
+      <h1 class="text-xl font-bold text-amber-400">📊 BaseBallScore Pro｜通算成績・配球データ集計</h1>
+      <p class="text-xs text-emerald-400 mt-0.5">試合ごとの成績Excel（日付_【打者date】対戦カード / 日付_【投手date】対戦カード）を複数読み込んで自動合算します</p>
+    </div>
+    <div class="flex flex-wrap gap-1.5">
+      <button onclick="switchTab('import')" id="tab-import" class="px-3 py-1.5 rounded bg-amber-500 text-black font-bold text-xs">
+        📂 Excel読込・試合管理 (<span id="match-count-badge">0</span>件)
+      </button>
+      <button onclick="switchTab('batter')" id="tab-batter" class="px-3 py-1.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800 text-xs">
+        🏏 通算打者成績
+      </button>
+      <button onclick="switchTab('pitcher')" id="tab-pitcher" class="px-3 py-1.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800 text-xs">
+        ⚾ 通算投手・配球データ
+      </button>
+    </div>
+  </header>
+
+  <!-- 画面1：Excel読込・取込済み試合管理 -->
+  <main id="view-import" class="max-w-4xl mx-auto space-y-4">
+    <!-- ドラッグ＆ドロップエリア -->
+    <div id="drop-zone" class="bg-emerald-950/40 border-2 border-dashed border-emerald-700 rounded-xl p-6 text-center space-y-3 transition">
+      <div class="text-3xl">📥</div>
+      <div class="text-base font-bold text-amber-300">試合成績Excelファイルをドラッグ＆ドロップ（複数選択可）</div>
+      <p class="text-xs text-slate-400 max-w-xl mx-auto">
+        スコア入力アプリから出力した <code class="text-sky-300">日付_【打者date】対戦カード.xlsx</code> や <code class="text-rose-300">日付_【投手date】対戦カード.xlsx</code> をまとめて選択してください。<br>
+        「打者成績」「投手成績」「球種配球割合」シートを自動解析して通算データに合算します。
+      </p>
+      <div class="pt-1 flex flex-wrap justify-center gap-2">
+        <label class="bg-amber-500 hover:bg-amber-400 text-black font-bold px-5 py-2.5 rounded-lg text-xs cursor-pointer shadow">
+          📂 Excelファイルを選択する（複数可）
+          <input type="file" id="excel-files-input" accept=".xlsx,.xls" multiple onchange="handleFileSelect(event)" class="hidden">
+        </label>
+        <button onclick="exportCumulativeExcel()" class="bg-emerald-700 hover:bg-emerald-600 text-white font-bold px-4 py-2.5 rounded-lg text-xs border border-emerald-400/60 shadow">
+          📤 通算成績をExcel出力
+        </button>
+      </div>
+    </div>
+
+    <!-- 読込結果メッセージ -->
+    <div id="import-status-msg" class="hidden bg-emerald-900/60 border border-emerald-500 text-emerald-100 rounded-lg px-4 py-2.5 text-xs"></div>
+
+    <!-- 取込済み試合一覧 -->
+    <div class="bg-emerald-950/40 border border-emerald-900 rounded-lg p-4 space-y-3">
+      <div class="flex flex-wrap justify-between items-center border-b border-emerald-800 pb-2 gap-2">
+        <div>
+          <h2 class="text-sm font-bold text-amber-400">📋 読み込み済みの試合データ一覧</h2>
+          <p class="text-[11px] text-slate-400">チェックを外したファイルは通算集計から一時的に除外できます（期間別・大会別の集計にも便利です）。</p>
+        </div>
+        <div class="flex gap-2">
+          <button onclick="toggleAllMatches(true)" class="bg-emerald-800 hover:bg-emerald-700 px-2.5 py-1 rounded text-xs text-white">全選択</button>
+          <button onclick="toggleAllMatches(false)" class="bg-slate-700 hover:bg-slate-600 px-2.5 py-1 rounded text-xs text-slate-200">全解除</button>
+          <button onclick="clearAllMatches()" class="bg-rose-800 hover:bg-rose-700 px-2.5 py-1 rounded text-xs text-white">全データ削除</button>
+        </div>
+      </div>
+
+      <div id="imported-match-list" class="space-y-2">
+        <div class="text-xs text-slate-400 text-center py-6">まだ試合Excelが読み込まれていません。上のボタンからファイルを選択してください。</div>
+      </div>
+    </div>
+  </main>
+
+  <!-- 画面2：通算打者成績 -->
+  <main id="view-batter" class="hidden space-y-4">
+    <div class="bg-emerald-950/40 border border-emerald-900 rounded-lg p-4 space-y-4">
+      <div class="flex flex-wrap justify-between items-center border-b border-emerald-800 pb-3 gap-2">
+        <div>
+          <h2 class="text-lg font-bold text-amber-400">🏏 選手別 通算打者成績</h2>
+          <p class="text-[11px] text-slate-400 mt-0.5">選択中の試合データから選手ごとの通算指標を再計算します（列見出しクリックで並び替え可）。</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <select id="batter-team-select" onchange="onSelectTeamFilter(this.value)" class="bg-emerald-950 border border-amber-500/70 rounded px-3 py-1.5 text-xs font-bold text-white focus:outline-none">
+            <option value="__ALL__">全チーム表示</option>
+          </select>
+          <input type="text" id="batter-search-input" oninput="renderBatterPage()" placeholder="選手名で検索..." class="bg-emerald-950 border border-emerald-700 rounded px-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-400 w-36">
+          <button onclick="exportCumulativeExcel()" class="bg-emerald-700 hover:bg-emerald-600 text-white font-bold px-3 py-1.5 rounded text-xs border border-emerald-400/60 shadow">
+            📥 通算Excel出力
+          </button>
+        </div>
+      </div>
+
+      <!-- チーム通算サマリー -->
+      <div id="cum-batter-summary" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-center"></div>
+
+      <!-- 通算打者テーブル -->
+      <div class="overflow-x-auto border border-emerald-800/80 rounded-lg">
+        <table class="w-full text-xs text-left border-collapse whitespace-nowrap">
+          <thead>
+            <tr class="bg-emerald-950 text-emerald-300 border-b border-emerald-800 text-center">
+              <th class="py-2 px-2 text-left sticky left-0 bg-emerald-950 z-10">選手名</th>
+              <th onclick="sortBattersBy('games')" class="sortable py-2 px-1.5">試合</th>
+              <th onclick="sortBattersBy('pa')" class="sortable py-2 px-1.5">打席</th>
+              <th onclick="sortBattersBy('ab')" class="sortable py-2 px-1.5">打数</th>
+              <th onclick="sortBattersBy('h')" class="sortable py-2 px-1.5 text-amber-300">安打</th>
+              <th onclick="sortBattersBy('avg')" class="sortable py-2 px-2 text-amber-300">打率</th>
+              <th onclick="sortBattersBy('obp')" class="sortable py-2 px-2 text-emerald-300">出塁率</th>
+              <th onclick="sortBattersBy('slg')" class="sortable py-2 px-2 text-emerald-300">長打率</th>
+              <th onclick="sortBattersBy('ops')" class="sortable py-2 px-2 text-amber-400">OPS</th>
+              <th onclick="sortBattersBy('rc')" class="sortable py-2 px-2 text-cyan-300">RC</th>
+              <th onclick="sortBattersBy('rc27')" class="sortable py-2 px-2 text-cyan-300">RC27</th>
+              <th onclick="sortBattersBy('rbi')" class="sortable py-2 px-1.5 text-sky-300">打点</th>
+              <th onclick="sortBattersBy('doubles')" class="sortable py-2 px-1.5">二塁打</th>
+              <th onclick="sortBattersBy('triples')" class="sortable py-2 px-1.5">三塁打</th>
+              <th onclick="sortBattersBy('hr')" class="sortable py-2 px-1.5">本塁打</th>
+              <th onclick="sortBattersBy('bbHbp')" class="sortable py-2 px-1.5">四死球</th>
+              <th onclick="sortBattersBy('so')" class="sortable py-2 px-1.5">三振</th>
+              <th onclick="sortBattersBy('kPct')" class="sortable py-2 px-2 text-rose-300">三振率</th>
+              <th onclick="sortBattersBy('bbPct')" class="sortable py-2 px-2 text-sky-300">四球率</th>
+              <th onclick="sortBattersBy('bbPerK')" class="sortable py-2 px-2 text-indigo-300">BB/K</th>
+              <th onclick="sortBattersBy('ballSwings')" class="sortable py-2 px-2 text-purple-300">ボール球スイング</th>
+            </tr>
+          </thead>
+          <tbody id="cum-batter-tbody" class="divide-y divide-emerald-900/60 bg-black/25"></tbody>
+          <tfoot id="cum-batter-tfoot" class="bg-emerald-950/90 font-bold text-amber-300 border-t-2 border-emerald-700"></tfoot>
+        </table>
+      </div>
+    </div>
+  </main>
+
+  <!-- 画面3：通算投手成績・通算球種配球データ -->
+  <main id="view-pitcher" class="hidden space-y-4">
+    <div class="bg-emerald-950/40 border border-emerald-900 rounded-lg p-4 space-y-5">
+      <div class="flex flex-wrap justify-between items-center border-b border-emerald-800 pb-3 gap-2">
+        <div>
+          <h2 class="text-lg font-bold text-amber-400">⚾ 投手別 通算成績・通算配球データ</h2>
+          <p class="text-[11px] text-slate-400 mt-0.5">投手ごとの通算投球成績と、全試合を通じた球種割合・カウント別球種割合を集計します。</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <select id="pitcher-team-select" onchange="onSelectTeamFilter(this.value)" class="bg-emerald-950 border border-amber-500/70 rounded px-3 py-1.5 text-xs font-bold text-white focus:outline-none">
+            <option value="__ALL__">全チーム表示</option>
+          </select>
+          <button onclick="exportCumulativeExcel()" class="bg-emerald-700 hover:bg-emerald-600 text-white font-bold px-3 py-1.5 rounded text-xs border border-emerald-400/60 shadow">
+            📥 通算Excel出力
+          </button>
+        </div>
+      </div>
+
+      <!-- 投手通算サマリー -->
+      <div id="cum-pitcher-summary" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-center"></div>
+
+      <!-- 1. 投手別通算成績テーブル -->
+      <div class="space-y-2">
+        <h3 class="text-sm font-bold text-rose-300">⚾ 投手別 通算成績一覧</h3>
+        <div class="overflow-x-auto border border-emerald-800/80 rounded-lg">
+          <table class="w-full text-xs text-left border-collapse whitespace-nowrap">
+            <thead>
+              <tr class="bg-emerald-950 text-emerald-300 border-b border-emerald-800 text-center">
+                <th class="py-2 px-2 text-left">投手名</th>
+                <th class="py-2 px-2">登板</th>
+                <th class="py-2 px-2 text-amber-300">投球回</th>
+                <th class="py-2 px-2">球数</th>
+                <th class="py-2 px-2 text-sky-300">奪三振</th>
+                <th class="py-2 px-2">与四死球</th>
+                <th class="py-2 px-2">被安打</th>
+                <th class="py-2 px-2 text-rose-400">失点</th>
+                <th class="py-2 px-2">WHIP</th>
+                <th class="py-2 px-2">奪三振率(K/9)</th>
+                <th class="py-2 px-2">ストライク率</th>
+                <th class="py-2 px-2 text-emerald-300">初球ストライク率</th>
+              </tr>
+            </thead>
+            <tbody id="cum-pitcher-tbody" class="divide-y divide-emerald-900/60 bg-black/25"></tbody>
+            <tfoot id="cum-pitcher-tfoot" class="bg-emerald-950/90 font-bold text-amber-300 border-t-2 border-emerald-700"></tfoot>
+          </table>
+        </div>
+      </div>
+
+      <!-- 配球分析対象投手の選択バー -->
+      <div class="bg-black/40 border border-emerald-800/80 rounded-lg p-3 flex flex-wrap justify-between items-center gap-2">
+        <div class="flex items-center gap-2">
+          <span class="text-xs font-bold text-amber-300">🎯 通算配球分析の対象投手:</span>
+          <select id="cum-mix-pitcher-select" onchange="onSelectMixPitcher(this.value)" class="bg-emerald-950 border border-amber-500/70 rounded px-3 py-1.5 text-xs font-bold text-white focus:outline-none">
+            <option value="__ALL__">全投手合計</option>
+          </select>
+        </div>
+        <span id="cum-mix-total-badge" class="text-xs text-emerald-300 font-bold">通算対象投球数: 0球</span>
+      </div>
+
+      <!-- 2. 通算 球種割合（全体） -->
+      <div class="space-y-2">
+        <h3 class="text-sm font-bold text-amber-300">📊 通算 球種割合（全体）</h3>
+        <div id="cum-mix-bar-container" class="bg-black/30 border border-emerald-900/80 rounded-lg p-2.5 space-y-2"></div>
+        <div class="overflow-x-auto border border-emerald-800/80 rounded-lg">
+          <table class="w-full text-xs text-center border-collapse whitespace-nowrap">
+            <thead id="cum-mix-overall-thead"></thead>
+            <tbody id="cum-mix-overall-tbody" class="divide-y divide-emerald-900/60 bg-black/25"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 3. 通算 カウント別球種割合 -->
+      <div class="space-y-2 pt-1">
+        <div class="flex flex-wrap justify-between items-center gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-sky-300">🔢 通算 カウント別球種割合</h3>
+            <p class="text-[10px] text-slate-400">全試合の投球データから、各カウントにおける通算球種割合を表示します。</p>
+          </div>
+          <div class="flex bg-black/40 p-1 rounded border border-emerald-800">
+            <button type="button" onclick="switchCountMode('all')" id="btn-cmode-all" class="px-2.5 py-1 rounded text-xs font-bold bg-sky-500 text-black">全12カウント</button>
+            <button type="button" onclick="switchCountMode('situation')" id="btn-cmode-sit" class="px-2.5 py-1 rounded text-xs font-bold text-emerald-300 hover:bg-emerald-900">カウント傾向別</button>
+          </div>
+        </div>
+
+        <div class="overflow-x-auto border border-emerald-800/80 rounded-lg">
+          <table class="w-full text-xs text-center border-collapse whitespace-nowrap">
+            <thead id="cum-mix-count-thead"></thead>
+            <tbody id="cum-mix-count-tbody" class="divide-y divide-emerald-900/60 bg-black/25"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    // --- 定数・カラー設定 ---
+    const PITCH_TYPES = [
+      'ストレート', 'ツーシーム', 'スライダー', 'カーブ',
+      'チェンジアップ', 'シンカー', 'シュート', 'フォーク'
+    ];
+
+    const PITCH_TYPE_COLORS = {
+      'ストレート': { bar: 'bg-rose-500', badge: 'text-rose-300 border-rose-700/80 bg-rose-950/60' },
+      'ツーシーム': { bar: 'bg-orange-500', badge: 'text-orange-300 border-orange-700/80 bg-orange-950/60' },
+      'スライダー': { bar: 'bg-sky-400', badge: 'text-sky-300 border-sky-700/80 bg-sky-950/60' },
+      'カーブ': { bar: 'bg-indigo-400', badge: 'text-indigo-300 border-indigo-700/80 bg-indigo-950/60' },
+      'チェンジアップ': { bar: 'bg-emerald-400', badge: 'text-emerald-300 border-emerald-700/80 bg-emerald-950/60' },
+      'シンカー': { bar: 'bg-teal-400', badge: 'text-teal-300 border-teal-700/80 bg-teal-950/60' },
+      'シュート': { bar: 'bg-amber-400', badge: 'text-amber-300 border-amber-700/80 bg-amber-950/60' },
+      'フォーク': { bar: 'bg-purple-400', badge: 'text-purple-300 border-purple-700/80 bg-purple-950/60' }
+    };
+
+    const ALL_COUNTS = [
+      '0-0', '0-1', '0-2',
+      '1-0', '1-1', '1-2',
+      '2-0', '2-1', '2-2',
+      '3-0', '3-1', '3-2'
+    ];
+
+    const COUNT_SITUATIONS = [
+      { id: 'first', label: '初球 (0-0)', counts: ['0-0'] },
+      { id: 'ahead', label: '投手有利 (0-1, 0-2, 1-2)', counts: ['0-1', '0-2', '1-2'] },
+      { id: 'even', label: '並行カウント (1-1, 2-2)', counts: ['1-1', '2-2'] },
+      { id: 'behind', label: '打者有利 (1-0, 2-0, 2-1, 3-0, 3-1)', counts: ['1-0', '2-0', '2-1', '3-0', '3-1'] },
+      { id: 'full', label: 'フルカウント (3-2)', counts: ['3-2'] },
+      { id: 'two_strikes', label: '追い込み・2S全体 (0-2, 1-2, 2-2, 3-2)', counts: ['0-2', '1-2', '2-2', '3-2'] }
+    ];
+
+    // --- 状態管理 ---
+    let importedMatches = JSON.parse(localStorage.getItem('bb_cum_matches') || '[]');
+    let selectedTeamFilter = '__ALL__';
+    let selectedMixPitcher = '__ALL__';
+    let countViewMode = 'all';
+    let batterSortKey = 'pa';
+    let batterSortAsc = false;
+
+    function saveMatchesStorage() {
+      localStorage.setItem('bb_cum_matches', JSON.stringify(importedMatches));
+      document.getElementById('match-count-badge').innerText = importedMatches.length;
+    }
+
+    // --- ドラッグ＆ドロップ設定 ---
+    const dropZone = document.getElementById('drop-zone');
+    dropZone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropZone.classList.add('drop-active');
+    });
+    dropZone.addEventListener('dragleave', () => {
+      dropZone.classList.remove('drop-active');
+    });
+    dropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('drop-active');
+      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        processExcelFiles(Array.from(e.dataTransfer.files));
+      }
+    });
+
+    function handleFileSelect(event) {
+      const files = Array.from(event.target.files || []);
+      if (files.length > 0) {
+        processExcelFiles(files);
+      }
+      event.target.value = '';
+    }
+
+    // --- Excelパース処理 ---
+    function parseInningsToOuts(ipVal) {
+      if (ipVal === null || ipVal === undefined) return 0;
+      const str = String(ipVal).trim();
+      if (!str || str === '0') return 0;
+
+      const parts = str.split(/\s+/);
+      let outs = 0;
+      parts.forEach(part => {
+        if (part.includes('/')) {
+          const [num, den] = part.split('/').map(Number);
+          if (den === 3 && !isNaN(num)) outs += num;
+        } else {
+          const full = parseFloat(part);
+          if (!isNaN(full)) {
+            const whole = Math.floor(full);
+            const frac = Math.round((full - whole) * 10);
+            outs += whole * 3 + (frac === 1 ? 1 : frac === 2 ? 2 : 0);
+          }
+        }
+      });
+      return outs;
+    }
+
+    function parsePitchCountCell(cellVal) {
+      if (cellVal === null || cellVal === undefined) return 0;
+      const str = String(cellVal).trim();
+      if (!str || str === '---') return 0;
+      const match = str.match(/\((\d+)球?\)/);
+      if (match) return parseInt(match[1], 10);
+      const num = parseInt(str, 10);
+      return isNaN(num) ? 0 : num;
+    }
+
+    async function processExcelFiles(files) {
+      if (typeof XLSX === 'undefined') {
+        alert('Excelライブラリの読み込み中です。数秒後にお試しください。');
+        return;
+      }
+
+      let addedCount = 0;
+      let skippedCount = 0;
+      let errorCount = 0;
+
+      for (const file of files) {
+        try {
+          const buffer = await file.arrayBuffer();
+          const wb = XLSX.read(new Uint8Array(buffer), { type: 'array' });
+
+          if (importedMatches.some(m => m.fileName === file.name)) {
+            skippedCount++;
+            continue;
+          }
+
+          const parsedMatch = extractMatchFromWorkbook(wb, file.name);
+          if (!parsedMatch) {
+            errorCount++;
+            continue;
+          }
+
+          importedMatches.push(parsedMatch);
+          addedCount++;
+        } catch (err) {
+          console.error(err);
+          errorCount++;
+        }
+      }
+
+      saveMatchesStorage();
+      refreshTeamDropdowns();
+      renderImportMatchList();
+
+      const msgEl = document.getElementById('import-status-msg');
+      msgEl.classList.remove('hidden');
+      msgEl.innerHTML = `✅ 処理完了：新規追加 <strong>${addedCount}件</strong> ／ 重複スキップ <strong>${skippedCount}件</strong>${errorCount > 0 ? ` ／ 形式エラー <strong>${errorCount}件</strong>` : ''}`;
+    }
+
+    function extractMatchFromWorkbook(wb, fileName) {
+      const sheetNames = wb.SheetNames;
+      const batterSheets = sheetNames.filter(n => n.endsWith('_打者成績'));
+      const pitcherSheets = sheetNames.filter(n => n.endsWith('_投手成績'));
+      const mixSheets = sheetNames.filter(n => n.endsWith('_球種配球割合'));
+
+      if (batterSheets.length === 0 && pitcherSheets.length === 0 && mixSheets.length === 0) {
+        return null;
+      }
+
+      // ファイル名から日付・データ種別・対戦カードを抽出
+      // 例: 2026-08-10_【打者date】〇〇高校vs△△高校.xlsx / 2026-08-10_【投手date】〇〇高校vs△△高校.xlsx
+      const baseName = fileName.replace(/\.(xlsx|xls)$/i, '').replace(/_成績表$/, '');
+      let matchDate = '日付不明';
+      let matchTitle = baseName;
+      let dataTypeTag = '';
+
+      const newPattern = baseName.match(/^(\d{4}-\d{2}-\d{2})_【(打者date|投手date)】(.+)$/);
+      const oldPattern = baseName.match(/^(\d{4}-\d{2}-\d{2})_(.+)$/);
+
+      if (newPattern) {
+        matchDate = newPattern[1];
+        dataTypeTag = newPattern[2] === '打者date' ? '打者' : '投手';
+        matchTitle = newPattern[3];
+      } else if (oldPattern) {
+        matchDate = oldPattern[1];
+        matchTitle = oldPattern[2];
+      }
+
+      const teamPrefixes = new Set();
+      batterSheets.forEach(n => teamPrefixes.add(n.replace(/_打者成績$/, '')));
+      pitcherSheets.forEach(n => teamPrefixes.add(n.replace(/_投手成績$/, '')));
+      mixSheets.forEach(n => teamPrefixes.add(n.replace(/_球種配球割合$/, '')));
+
+      if (!dataTypeTag) {
+        if (batterSheets.length > 0 && pitcherSheets.length === 0) dataTypeTag = '打者';
+        else if (pitcherSheets.length > 0 && batterSheets.length === 0) dataTypeTag = '投手';
+        else dataTypeTag = '打者・投手';
+      }
+
+      let scoreSummary = '';
+      if (sheetNames.includes('イニングスコア')) {
+        const scoreRows = XLSX.utils.sheet_to_json(wb.Sheets['イニングスコア']);
+        if (scoreRows.length >= 2) {
+          const t1 = scoreRows[0]['チーム'] || '先攻';
+          const s1 = scoreRows[0]['計'] ?? '-';
+          const t2 = scoreRows[1]['チーム'] || '後攻';
+          const s2 = scoreRows[1]['計'] ?? '-';
+          scoreSummary = `${t1} ${s1} - ${s2} ${t2}`;
+        }
+      }
+
+      const teamsData = {};
+
+      teamPrefixes.forEach(teamPrefix => {
+        const bSheetName = `${teamPrefix}_打者成績`;
+        let batters = [];
+        if (sheetNames.includes(bSheetName)) {
+          const bRows = XLSX.utils.sheet_to_json(wb.Sheets[bSheetName]);
+          batters = bRows
+            .filter(r => r['選手名'] && !String(r['選手名']).includes('未選択') && !String(r['選手名']).includes('未登録'))
+            .map(r => {
+              const pa = Number(r['打席']) || 0;
+              const ab = Number(r['打数']) || 0;
+              const h = Number(r['安打']) || 0;
+              const doubles = Number(r['二塁打']) || 0;
+              const triples = Number(r['三塁打']) || 0;
+              const hr = Number(r['本塁打']) || 0;
+              const bbHbp = Number(r['四死球']) || 0;
+              const so = Number(r['三振']) || 0;
+              const rbi = Number(r['打点']) || 0;
+              const ballSwings = Number(r['ボール球スイング数']) || 0;
+              const sacTotal = Math.max(0, pa - ab - bbHbp);
+
+              return {
+                name: String(r['選手名']).trim(),
+                pa, ab, h, doubles, triples, hr, bbHbp, sacTotal, so, rbi, ballSwings
+              };
+            });
+        }
+
+        const pSheetName = `${teamPrefix}_投手成績`;
+        let pitchers = [];
+        if (sheetNames.includes(pSheetName)) {
+          const pRows = XLSX.utils.sheet_to_json(wb.Sheets[pSheetName]);
+          pitchers = pRows
+            .filter(r => r['投手名'] && r['投手名'] !== '記録なし' && !String(r['投手名']).includes('未選択') && !String(r['投手名']).includes('未登録'))
+            .map(r => ({
+              name: String(r['投手名']).trim(),
+              outs: parseInningsToOuts(r['投球回']),
+              pitches: Number(r['球数']) || 0,
+              so: Number(r['奪三振']) || 0,
+              bbHbp: Number(r['与四死球']) || 0,
+              hitsAllowed: Number(r['被安打']) || 0,
+              runsAllowed: Number(r['失点']) || 0,
+              strikes: Number(r['ストライク数']) || 0,
+              firstPitches: Number(r['初球数']) || 0,
+              firstPitchStrikes: Number(r['初球ストライク数']) || 0
+            }));
+        }
+
+        const mixSheetName = `${teamPrefix}_球種配球割合`;
+        const pitchMixByPitcher = {};
+        if (sheetNames.includes(mixSheetName)) {
+          const mixRows = XLSX.utils.sheet_to_json(wb.Sheets[mixSheetName]);
+          mixRows.forEach(r => {
+            const targetPitcher = String(r['対象投手'] || '').trim();
+            const category = String(r['区分'] || '').trim();
+            if (!targetPitcher || targetPitcher === '記録なし' || targetPitcher === '全投手合計') return;
+            if (targetPitcher.includes('未選択') || targetPitcher.includes('未登録')) return;
+
+            if (!pitchMixByPitcher[targetPitcher]) {
+              pitchMixByPitcher[targetPitcher] = {
+                overall: {},
+                byCount: {}
+              };
+              ALL_COUNTS.forEach(c => { pitchMixByPitcher[targetPitcher].byCount[c] = {}; });
+            }
+
+            if (category === '全体割合') {
+              Object.keys(r).forEach(col => {
+                if (['対象投手', '区分', '総球数'].includes(col)) return;
+                const cnt = parsePitchCountCell(r[col]);
+                pitchMixByPitcher[targetPitcher].overall[col] = (pitchMixByPitcher[targetPitcher].overall[col] || 0) + cnt;
+              });
+            } else if (category.startsWith('カウント ')) {
+              const cKey = category.replace('カウント ', '').trim();
+              if (pitchMixByPitcher[targetPitcher].byCount[cKey]) {
+                Object.keys(r).forEach(col => {
+                  if (['対象投手', '区分', '総球数'].includes(col)) return;
+                  const cnt = parsePitchCountCell(r[col]);
+                  pitchMixByPitcher[targetPitcher].byCount[cKey][col] = (pitchMixByPitcher[targetPitcher].byCount[cKey][col] || 0) + cnt;
+                });
+              }
+            }
+          });
+        }
+
+        teamsData[teamPrefix] = {
+          teamName: teamPrefix,
+          batters,
+          pitchers,
+          pitchMixByPitcher
+        };
+      });
+
+      return {
+        id: `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        fileName,
+        date: matchDate,
+        dataTypeTag,
+        title: matchTitle,
+        scoreSummary,
+        enabled: true,
+        teams: teamsData
+      };
+    }
+
+    // --- 試合リスト管理UI ---
+    function renderImportMatchList() {
+      const container = document.getElementById('imported-match-list');
+      document.getElementById('match-count-badge').innerText = importedMatches.length;
+
+      if (importedMatches.length === 0) {
+        container.innerHTML = `<div class="text-xs text-slate-400 text-center py-6">まだ試合Excelが読み込まれていません。上のボタンからファイルを選択してください。</div>`;
+        return;
+      }
+
+      container.innerHTML = importedMatches.map((m, idx) => {
+        const teamNames = Object.keys(m.teams).join(' vs ');
+        const tagBadge = m.dataTypeTag === '打者'
+          ? `<span class="text-[10px] font-bold bg-sky-900/90 text-sky-200 border border-sky-600 px-1.5 py-0.5 rounded">【打者date】</span>`
+          : m.dataTypeTag === '投手'
+            ? `<span class="text-[10px] font-bold bg-rose-900/90 text-rose-200 border border-rose-600 px-1.5 py-0.5 rounded">【投手date】</span>`
+            : `<span class="text-[10px] font-bold bg-amber-900/90 text-amber-200 border border-amber-600 px-1.5 py-0.5 rounded">【統合】</span>`;
+
+        return `
+          <div class="flex flex-wrap items-center justify-between gap-2 bg-black/35 border ${m.enabled ? 'border-emerald-700/80' : 'border-slate-800 opacity-60'} rounded-lg px-3 py-2">
+            <label class="flex items-center gap-2.5 cursor-pointer flex-1 min-w-0">
+              <input type="checkbox" ${m.enabled ? 'checked' : ''} onchange="toggleMatchEnabled(${idx}, this.checked)" class="w-4 h-4 accent-amber-500">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="text-xs font-bold text-amber-300">${m.date}</span>
+                  ${tagBadge}
+                  <span class="text-xs font-bold text-white truncate">${m.title}</span>
+                  ${m.scoreSummary ? `<span class="text-[11px] bg-emerald-900/80 text-emerald-200 px-2 py-0.5 rounded">${m.scoreSummary}</span>` : ''}
+                </div>
+                <div class="text-[10px] text-slate-400 truncate">ファイル: ${m.fileName}（収録チーム: ${teamNames}）</div>
+              </div>
+            </label>
+            <button onclick="removeMatch(${idx})" class="text-xs text-rose-400 hover:text-rose-300 px-2 py-1 rounded border border-rose-900/60 hover:bg-rose-950/50">
+              削除
+            </button>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function toggleMatchEnabled(idx, checked) {
+      importedMatches[idx].enabled = checked;
+      saveMatchesStorage();
+      refreshTeamDropdowns();
+      renderImportMatchList();
+    }
+
+    function toggleAllMatches(state) {
+      importedMatches.forEach(m => { m.enabled = state; });
+      saveMatchesStorage();
+      refreshTeamDropdowns();
+      renderImportMatchList();
+    }
+
+    function removeMatch(idx) {
+      if (!confirm(`「${importedMatches[idx].fileName}」をリストから削除しますか？`)) return;
+      importedMatches.splice(idx, 1);
+      saveMatchesStorage();
+      refreshTeamDropdowns();
+      renderImportMatchList();
+    }
+
+    function clearAllMatches() {
+      if (!confirm('読み込んだすべての試合データを削除しますか？')) return;
+      importedMatches = [];
+      saveMatchesStorage();
+      refreshTeamDropdowns();
+      renderImportMatchList();
+    }
+
+    function refreshTeamDropdowns() {
+      const teamSet = new Set();
+      importedMatches.filter(m => m.enabled).forEach(m => {
+        Object.keys(m.teams).forEach(t => teamSet.add(t));
+      });
+      const teams = Array.from(teamSet);
+
+      if (selectedTeamFilter !== '__ALL__' && !teams.includes(selectedTeamFilter)) {
+        selectedTeamFilter = '__ALL__';
+      }
+
+      const optionsHTML = [
+        `<option value="__ALL__" ${selectedTeamFilter === '__ALL__' ? 'selected' : ''}>全チーム表示（${teams.length}チーム）</option>`,
+        ...teams.map(t => `<option value="${t}" ${selectedTeamFilter === t ? 'selected' : ''}>${t}</option>`)
+      ].join('');
+
+      document.getElementById('batter-team-select').innerHTML = optionsHTML;
+      document.getElementById('pitcher-team-select').innerHTML = optionsHTML;
+    }
+
+    function onSelectTeamFilter(val) {
+      selectedTeamFilter = val;
+      selectedMixPitcher = '__ALL__';
+      document.getElementById('batter-team-select').value = val;
+      document.getElementById('pitcher-team-select').value = val;
+      renderBatterPage();
+      renderPitcherPage();
+    }
+
+    // --- 通算集計エンジン ---
+    function aggregateCumulativeData() {
+      const activeMatches = importedMatches.filter(m => m.enabled);
+      const batterMap = new Map();
+      const pitcherMap = new Map();
+      const mixMap = new Map();
+
+      activeMatches.forEach(match => {
+        Object.entries(match.teams).forEach(([teamName, tData]) => {
+          if (selectedTeamFilter !== '__ALL__' && teamName !== selectedTeamFilter) return;
+
+          (tData.batters || []).forEach(b => {
+            const key = `${teamName}__${b.name}`;
+            if (!batterMap.has(key)) {
+              batterMap.set(key, {
+                teamName, name: b.name, games: 0,
+                pa: 0, ab: 0, h: 0, doubles: 0, triples: 0, hr: 0,
+                bbHbp: 0, sacTotal: 0, so: 0, rbi: 0, ballSwings: 0
+              });
+            }
+            const rec = batterMap.get(key);
+            if (b.pa > 0) rec.games += 1;
+            rec.pa += b.pa;
+            rec.ab += b.ab;
+            rec.h += b.h;
+            rec.doubles += b.doubles;
+            rec.triples += b.triples;
+            rec.hr += b.hr;
+            rec.bbHbp += b.bbHbp;
+            rec.sacTotal += b.sacTotal;
+            rec.so += b.so;
+            rec.rbi += b.rbi;
+            rec.ballSwings += b.ballSwings;
+          });
+
+          (tData.pitchers || []).forEach(p => {
+            const key = `${teamName}__${p.name}`;
+            if (!pitcherMap.has(key)) {
+              pitcherMap.set(key, {
+                teamName, name: p.name, games: 0,
+                outs: 0, pitches: 0, so: 0, bbHbp: 0,
+                hitsAllowed: 0, runsAllowed: 0, strikes: 0,
+                firstPitches: 0, firstPitchStrikes: 0
+              });
+            }
+            const prec = pitcherMap.get(key);
+            if (p.pitches > 0 || p.outs > 0) prec.games += 1;
+            prec.outs += p.outs;
+            prec.pitches += p.pitches;
+            prec.so += p.so;
+            prec.bbHbp += p.bbHbp;
+            prec.hitsAllowed += p.hitsAllowed;
+            prec.runsAllowed += p.runsAllowed;
+            prec.strikes += p.strikes;
+            prec.firstPitches += p.firstPitches;
+            prec.firstPitchStrikes += p.firstPitchStrikes;
+          });
+
+          Object.entries(tData.pitchMixByPitcher || {}).forEach(([pName, mData]) => {
+            const key = `${teamName}__${pName}`;
+            if (!mixMap.has(key)) {
+              const byCountInit = {};
+              ALL_COUNTS.forEach(c => { byCountInit[c] = {}; });
+              mixMap.set(key, {
+                teamName, name: pName, overall: {}, byCount: byCountInit
+              });
+            }
+            const mrec = mixMap.get(key);
+            Object.entries(mData.overall || {}).forEach(([pt, cnt]) => {
+              mrec.overall[pt] = (mrec.overall[pt] || 0) + cnt;
+            });
+            ALL_COUNTS.forEach(c => {
+              const cObj = (mData.byCount && mData.byCount[c]) || {};
+              Object.entries(cObj).forEach(([pt, cnt]) => {
+                mrec.byCount[c][pt] = (mrec.byCount[c][pt] || 0) + cnt;
+              });
+            });
+          });
+        });
+      });
+
+      return {
+        batters: Array.from(batterMap.values()),
+        pitchers: Array.from(pitcherMap.values()),
+        mixList: Array.from(mixMap.values())
+      };
+    }
+
+    // --- 指標計算ヘルパー ---
+    function formatRate3(num, den) {
+      if (den <= 0) return '---';
+      const fixed = (num / den).toFixed(3);
+      return fixed.startsWith('0.') ? fixed.slice(1) : fixed;
+    }
+
+    function formatPct1(num, den) {
+      if (den <= 0) return '---';
+      return ((num / den) * 100).toFixed(1) + '%';
+    }
+
+    function formatInningsPitched(outs) {
+      const full = Math.floor(outs / 3);
+      const rem = outs % 3;
+      if (rem === 0) return `${full}`;
+      return full > 0 ? `${full} ${rem}/3` : `${rem}/3`;
+    }
+
+    function calcBatterMetrics(b) {
+      const singles = Math.max(0, b.h - b.doubles - b.triples - b.hr);
+      const tb = singles + (b.doubles * 2) + (b.triples * 3) + (b.hr * 4);
+
+      const obpDen = b.ab + b.bbHbp + b.sacTotal;
+      const obp = obpDen > 0 ? (b.h + b.bbHbp) / obpDen : -1;
+      const slg = b.ab > 0 ? tb / b.ab : -1;
+      const ops = (obp >= 0 && slg >= 0) ? obp + slg : (obp >= 0 ? obp : slg);
+
+      const rcDen = b.ab + b.bbHbp;
+      const rc = rcDen > 0 ? ((b.h + b.bbHbp) * tb) / rcDen : 0;
+
+      const outsMade = Math.max(0, b.ab - b.h) + b.sacTotal;
+      const rc27 = outsMade > 0 ? (rc * 27) / outsMade : -1;
+
+      const avg = b.ab > 0 ? b.h / b.ab : -1;
+      const kPct = b.pa > 0 ? (b.so / b.pa) * 100 : -1;
+      const bbPct = b.pa > 0 ? (b.bbHbp / b.pa) * 100 : -1;
+      const bbPerK = b.so > 0 ? b.bbHbp / b.so : (b.bbHbp > 0 ? 999 : -1);
+
+      return {
+        avg, obp, slg, ops, rc, rc27, kPct, bbPct, bbPerK,
+        avgStr: formatRate3(b.h, b.ab),
+        obpStr: obp >= 0 ? formatRate3(b.h + b.bbHbp, obpDen) : '---',
+        slgStr: slg >= 0 ? formatRate3(tb, b.ab) : '---',
+        opsStr: ops >= 0 ? (ops.toFixed(3).startsWith('0.') ? ops.toFixed(3).slice(1) : ops.toFixed(3)) : '---',
+        rcStr: b.pa > 0 ? rc.toFixed(2) : '---',
+        rc27Str: rc27 >= 0 ? rc27.toFixed(2) : '---',
+        kPctStr: formatPct1(b.so, b.pa),
+        bbPctStr: formatPct1(b.bbHbp, b.pa),
+        bbPerKStr: b.so > 0 ? (b.bbHbp / b.so).toFixed(2) : (b.bbHbp > 0 ? '∞' : '---')
+      };
+    }
+
+    // --- 打者ページ描画 ---
+    function sortBattersBy(key) {
+      if (batterSortKey === key) {
+        batterSortAsc = !batterSortAsc;
+      } else {
+        batterSortKey = key;
+        batterSortAsc = false;
+      }
+      renderBatterPage();
+    }
+
+    function renderBatterPage() {
+      const { batters } = aggregateCumulativeData();
+      const keyword = (document.getElementById('batter-search-input').value || '').trim().toLowerCase();
+
+      const filtered = batters
+        .filter(b => !keyword || b.name.toLowerCase().includes(keyword) || b.teamName.toLowerCase().includes(keyword))
+        .map(b => ({ ...b, m: calcBatterMetrics(b) }));
+
+      filtered.sort((a, b) => {
+        const valA = a.hasOwnProperty(batterSortKey) ? a[batterSortKey] : a.m[batterSortKey];
+        const valB = b.hasOwnProperty(batterSortKey) ? b[batterSortKey] : b.m[batterSortKey];
+        return batterSortAsc ? valA - valB : valB - valA;
+      });
+
+      const bTot = filtered.reduce((acc, b) => {
+        acc.pa += b.pa; acc.ab += b.ab; acc.h += b.h;
+        acc.doubles += b.doubles; acc.triples += b.triples; acc.hr += b.hr;
+        acc.bbHbp += b.bbHbp; acc.sacTotal += b.sacTotal;
+        acc.so += b.so; acc.rbi += b.rbi; acc.ballSwings += b.ballSwings;
+        return acc;
+      }, { pa: 0, ab: 0, h: 0, doubles: 0, triples: 0, hr: 0, bbHbp: 0, sacTotal: 0, so: 0, rbi: 0, ballSwings: 0 });
+
+      const totM = calcBatterMetrics(bTot);
+
+      document.getElementById('cum-batter-summary').innerHTML = `
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded">
+          <div class="text-base font-bold text-amber-400">${totM.avgStr}</div>
+          <div class="text-[10px] text-slate-400">通算打率 (${bTot.h}/${bTot.ab})</div>
+        </div>
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded">
+          <div class="text-base font-bold text-emerald-300">${totM.obpStr}</div>
+          <div class="text-[10px] text-slate-400">通算出塁率</div>
+        </div>
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded">
+          <div class="text-base font-bold text-amber-300">${totM.opsStr}</div>
+          <div class="text-[10px] text-slate-400">通算OPS (長打${totM.slgStr})</div>
+        </div>
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded">
+          <div class="text-base font-bold text-cyan-300">${totM.rc27Str}</div>
+          <div class="text-[10px] text-slate-400">通算RC27 (RC:${totM.rcStr})</div>
+        </div>
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded">
+          <div class="text-base font-bold text-sky-300">${bTot.rbi}</div>
+          <div class="text-[10px] text-slate-400">通算打点 / 本塁打${bTot.hr}</div>
+        </div>
+        <div class="border border-purple-800/80 bg-purple-950/30 p-2 rounded">
+          <div class="text-base font-bold text-purple-300">${bTot.ballSwings}</div>
+          <div class="text-[10px] text-purple-200">ボール球スイング</div>
+        </div>
+      `;
+
+      if (filtered.length === 0) {
+        document.getElementById('cum-batter-tbody').innerHTML = `<tr><td colspan="21" class="py-6 text-center text-slate-400">表示できる打者データがありません</td></tr>`;
+      } else {
+        document.getElementById('cum-batter-tbody').innerHTML = filtered.map(b => `
+          <tr class="hover:bg-emerald-950/50 text-center">
+            <td class="py-2 px-2 text-left sticky left-0 bg-[#0b1610] z-10 border-r border-emerald-900/60">
+              ${selectedTeamFilter === '__ALL__' ? `<span class="text-[10px] text-emerald-400 mr-1">[${b.teamName}]</span>` : ''}
+              <span class="font-bold text-white">${b.name}</span>
+            </td>
+            <td class="py-2 px-1.5 text-slate-300">${b.games}</td>
+            <td class="py-2 px-1.5 text-slate-300">${b.pa}</td>
+            <td class="py-2 px-1.5 text-slate-200">${b.ab}</td>
+            <td class="py-2 px-1.5 font-bold text-amber-300">${b.h}</td>
+            <td class="py-2 px-2 font-bold text-amber-300">${b.m.avgStr}</td>
+            <td class="py-2 px-2 text-emerald-300">${b.m.obpStr}</td>
+            <td class="py-2 px-2 text-emerald-300">${b.m.slgStr}</td>
+            <td class="py-2 px-2 font-bold text-amber-400">${b.m.opsStr}</td>
+            <td class="py-2 px-2 text-cyan-300">${b.m.rcStr}</td>
+            <td class="py-2 px-2 font-bold text-cyan-300">${b.m.rc27Str}</td>
+            <td class="py-2 px-1.5 font-bold text-sky-300">${b.rbi}</td>
+            <td class="py-2 px-1.5 text-slate-300">${b.doubles}</td>
+            <td class="py-2 px-1.5 text-slate-300">${b.triples}</td>
+            <td class="py-2 px-1.5 text-slate-300">${b.hr}</td>
+            <td class="py-2 px-1.5 text-slate-300">${b.bbHbp}</td>
+            <td class="py-2 px-1.5 text-slate-300">${b.so}</td>
+            <td class="py-2 px-2 text-rose-300">${b.m.kPctStr}</td>
+            <td class="py-2 px-2 text-sky-300">${b.m.bbPctStr}</td>
+            <td class="py-2 px-2 text-indigo-300">${b.m.bbPerKStr}</td>
+            <td class="py-2 px-2 font-bold text-purple-300">${b.ballSwings}</td>
+          </tr>
+        `).join('');
+      }
+
+      document.getElementById('cum-batter-tfoot').innerHTML = `
+        <tr class="text-center">
+          <td class="py-2 px-2 text-left text-white sticky left-0 bg-emerald-950 z-10 border-r border-emerald-800">通算合計</td>
+          <td class="py-2 px-1.5 text-slate-300">-</td>
+          <td class="py-2 px-1.5 text-white">${bTot.pa}</td>
+          <td class="py-2 px-1.5 text-white">${bTot.ab}</td>
+          <td class="py-2 px-1.5">${bTot.h}</td>
+          <td class="py-2 px-2">${totM.avgStr}</td>
+          <td class="py-2 px-2 text-emerald-300">${totM.obpStr}</td>
+          <td class="py-2 px-2 text-emerald-300">${totM.slgStr}</td>
+          <td class="py-2 px-2 text-amber-400">${totM.opsStr}</td>
+          <td class="py-2 px-2 text-cyan-300">${totM.rcStr}</td>
+          <td class="py-2 px-2 text-cyan-300">${totM.rc27Str}</td>
+          <td class="py-2 px-1.5 text-sky-300">${bTot.rbi}</td>
+          <td class="py-2 px-1.5 text-white">${bTot.doubles}</td>
+          <td class="py-2 px-1.5 text-white">${bTot.triples}</td>
+          <td class="py-2 px-1.5 text-white">${bTot.hr}</td>
+          <td class="py-2 px-1.5 text-white">${bTot.bbHbp}</td>
+          <td class="py-2 px-1.5 text-white">${bTot.so}</td>
+          <td class="py-2 px-2 text-rose-300">${totM.kPctStr}</td>
+          <td class="py-2 px-2 text-sky-300">${totM.bbPctStr}</td>
+          <td class="py-2 px-2 text-indigo-300">${totM.bbPerKStr}</td>
+          <td class="py-2 px-2 text-purple-300">${bTot.ballSwings}</td>
+        </tr>
+      `;
+    }
+
+    // --- 投手・配球ページ描画 ---
+    function onSelectMixPitcher(val) {
+      selectedMixPitcher = val;
+      renderCumPitchMixSection();
+    }
+
+    function switchCountMode(mode) {
+      countViewMode = mode;
+      document.getElementById('btn-cmode-all').className = mode === 'all'
+        ? 'px-2.5 py-1 rounded text-xs font-bold bg-sky-500 text-black'
+        : 'px-2.5 py-1 rounded text-xs font-bold text-emerald-300 hover:bg-emerald-900';
+      document.getElementById('btn-cmode-sit').className = mode === 'situation'
+        ? 'px-2.5 py-1 rounded text-xs font-bold bg-sky-500 text-black'
+        : 'px-2.5 py-1 rounded text-xs font-bold text-emerald-300 hover:bg-emerald-900';
+      renderCumPitchMixSection();
+    }
+
+    function renderPitcherPage() {
+      const { pitchers, mixList } = aggregateCumulativeData();
+      pitchers.sort((a, b) => b.outs - a.outs || b.pitches - a.pitches);
+
+      const pTot = pitchers.reduce((acc, p) => {
+        acc.outs += p.outs; acc.pitches += p.pitches;
+        acc.so += p.so; acc.bbHbp += p.bbHbp;
+        acc.hitsAllowed += p.hitsAllowed; acc.runsAllowed += p.runsAllowed;
+        acc.strikes += p.strikes; acc.firstPitches += p.firstPitches;
+        acc.firstPitchStrikes += p.firstPitchStrikes;
+        return acc;
+      }, { outs: 0, pitches: 0, so: 0, bbHbp: 0, hitsAllowed: 0, runsAllowed: 0, strikes: 0, firstPitches: 0, firstPitchStrikes: 0 });
+
+      const totWhip = pTot.outs > 0 ? ((pTot.hitsAllowed + pTot.bbHbp) / (pTot.outs / 3)).toFixed(2) : '---';
+      const totK9 = pTot.outs > 0 ? ((pTot.so * 27) / pTot.outs).toFixed(2) : '---';
+
+      document.getElementById('cum-pitcher-summary').innerHTML = `
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded">
+          <div class="text-base font-bold text-amber-300">${formatInningsPitched(pTot.outs)}</div>
+          <div class="text-[10px] text-slate-400">通算投球回</div>
+        </div>
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded">
+          <div class="text-base font-bold text-white">${pTot.pitches}</div>
+          <div class="text-[10px] text-slate-400">通算投球数</div>
+        </div>
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded">
+          <div class="text-base font-bold text-slate-200">${formatPct1(pTot.strikes, pTot.pitches)}</div>
+          <div class="text-[10px] text-slate-400">ストライク率</div>
+        </div>
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded">
+          <div class="text-base font-bold text-emerald-300">${formatPct1(pTot.firstPitchStrikes, pTot.firstPitches)}</div>
+          <div class="text-[10px] text-slate-400">初球ストライク率</div>
+        </div>
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded">
+          <div class="text-base font-bold text-sky-300">${pTot.so} <span class="text-xs font-normal">(K/9:${totK9})</span></div>
+          <div class="text-[10px] text-slate-400">通算奪三振</div>
+        </div>
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded">
+          <div class="text-base font-bold text-rose-400">${totWhip}</div>
+          <div class="text-[10px] text-slate-400">通算WHIP (失点${pTot.runsAllowed})</div>
+        </div>
+      `;
+
+      if (pitchers.length === 0) {
+        document.getElementById('cum-pitcher-tbody').innerHTML = `<tr><td colspan="12" class="py-6 text-center text-slate-400">表示できる投手データがありません</td></tr>`;
+      } else {
+        document.getElementById('cum-pitcher-tbody').innerHTML = pitchers.map(p => {
+          const whip = p.outs > 0 ? ((p.hitsAllowed + p.bbHbp) / (p.outs / 3)).toFixed(2) : '---';
+          const k9 = p.outs > 0 ? ((p.so * 27) / p.outs).toFixed(2) : '---';
+          return `
+            <tr class="hover:bg-emerald-950/50 text-center">
+              <td class="py-2 px-2 text-left font-bold text-white">
+                ${selectedTeamFilter === '__ALL__' ? `<span class="text-[10px] text-emerald-400 mr-1">[${p.teamName}]</span>` : ''}
+                ${p.name}
+              </td>
+              <td class="py-2 px-2 text-slate-300">${p.games}</td>
+              <td class="py-2 px-2 font-bold text-amber-300">${formatInningsPitched(p.outs)}</td>
+              <td class="py-2 px-2 text-slate-200">${p.pitches}</td>
+              <td class="py-2 px-2 font-bold text-sky-300">${p.so}</td>
+              <td class="py-2 px-2 text-slate-300">${p.bbHbp}</td>
+              <td class="py-2 px-2 text-slate-300">${p.hitsAllowed}</td>
+              <td class="py-2 px-2 font-bold text-rose-400">${p.runsAllowed}</td>
+              <td class="py-2 px-2 text-slate-200">${whip}</td>
+              <td class="py-2 px-2 text-sky-200">${k9}</td>
+              <td class="py-2 px-2 text-slate-300">${formatPct1(p.strikes, p.pitches)}</td>
+              <td class="py-2 px-2 font-bold text-emerald-300">${formatPct1(p.firstPitchStrikes, p.firstPitches)}</td>
+            </tr>
+          `;
+        }).join('');
+      }
+
+      document.getElementById('cum-pitcher-tfoot').innerHTML = `
+        <tr class="text-center">
+          <td class="py-2 px-2 text-left text-white">通算合計</td>
+          <td class="py-2 px-2 text-slate-300">-</td>
+          <td class="py-2 px-2">${formatInningsPitched(pTot.outs)}</td>
+          <td class="py-2 px-2 text-white">${pTot.pitches}</td>
+          <td class="py-2 px-2 text-sky-300">${pTot.so}</td>
+          <td class="py-2 px-2 text-white">${pTot.bbHbp}</td>
+          <td class="py-2 px-2 text-white">${pTot.hitsAllowed}</td>
+          <td class="py-2 px-2 text-rose-400">${pTot.runsAllowed}</td>
+          <td class="py-2 px-2 text-white">${totWhip}</td>
+          <td class="py-2 px-2 text-sky-200">${totK9}</td>
+          <td class="py-2 px-2 text-slate-300">${formatPct1(pTot.strikes, pTot.pitches)}</td>
+          <td class="py-2 px-2 text-emerald-300">${formatPct1(pTot.firstPitchStrikes, pTot.firstPitches)}</td>
+        </tr>
+      `;
+
+      const pSel = document.getElementById('cum-mix-pitcher-select');
+      const keys = mixList.map(m => `${m.teamName}__${m.name}`);
+      if (selectedMixPitcher !== '__ALL__' && !keys.includes(selectedMixPitcher)) {
+        selectedMixPitcher = '__ALL__';
+      }
+
+      pSel.innerHTML = [
+        `<option value="__ALL__" ${selectedMixPitcher === '__ALL__' ? 'selected' : ''}>全投手合計</option>`,
+        ...mixList.map(m => {
+          const k = `${m.teamName}__${m.name}`;
+          const totBalls = Object.values(m.overall).reduce((s, v) => s + v, 0);
+          const label = selectedTeamFilter === '__ALL__' ? `[${m.teamName}] ${m.name} (${totBalls}球)` : `${m.name} (${totBalls}球)`;
+          return `<option value="${k}" ${selectedMixPitcher === k ? 'selected' : ''}>${label}</option>`;
+        })
+      ].join('');
+
+      renderCumPitchMixSection();
+    }
+
+    function renderCumPitchMixSection() {
+      const { mixList } = aggregateCumulativeData();
+      const targetItems = selectedMixPitcher === '__ALL__'
+        ? mixList
+        : mixList.filter(m => `${m.teamName}__${m.name}` === selectedMixPitcher);
+
+      const overallCounts = {};
+      const countMatrix = {};
+      ALL_COUNTS.forEach(c => { countMatrix[c] = { total: 0, byType: {} }; });
+
+      const activeTypes = [...PITCH_TYPES];
+      let grandTotal = 0;
+
+      targetItems.forEach(item => {
+        Object.entries(item.overall || {}).forEach(([pt, cnt]) => {
+          if (!activeTypes.includes(pt)) activeTypes.push(pt);
+          overallCounts[pt] = (overallCounts[pt] || 0) + cnt;
+          grandTotal += cnt;
+        });
+        ALL_COUNTS.forEach(c => {
+          const cObj = (item.byCount && item.byCount[c]) || {};
+          Object.entries(cObj).forEach(([pt, cnt]) => {
+            if (!activeTypes.includes(pt)) activeTypes.push(pt);
+            countMatrix[c].total += cnt;
+            countMatrix[c].byType[pt] = (countMatrix[c].byType[pt] || 0) + cnt;
+          });
+        });
+      });
+
+      document.getElementById('cum-mix-total-badge').innerText = `通算対象投球数: ${grandTotal}球`;
+
+      const barContainer = document.getElementById('cum-mix-bar-container');
+      if (grandTotal === 0) {
+        barContainer.innerHTML = `<div class="text-xs text-slate-400 text-center py-2">配球データがまだありません（「球種配球割合」シートを含むExcelを読み込んでください）</div>`;
+      } else {
+        const segs = activeTypes.filter(t => (overallCounts[t] || 0) > 0).map(t => {
+          const cnt = overallCounts[t];
+          const pct = (cnt / grandTotal) * 100;
+          const cObj = PITCH_TYPE_COLORS[t] || { bar: 'bg-slate-400' };
+          return `<div style="width: ${pct}%" class="${cObj.bar} h-full" title="${t}: ${pct.toFixed(1)}% (${cnt}球)"></div>`;
+        }).join('');
+
+        const legends = activeTypes.filter(t => (overallCounts[t] || 0) > 0).map(t => {
+          const cnt = overallCounts[t];
+          const pct = ((cnt / grandTotal) * 100).toFixed(1);
+          const cObj = PITCH_TYPE_COLORS[t] || { bar: 'bg-slate-400', badge: 'text-slate-200 border-slate-700 bg-slate-900' };
+          return `
+            <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] font-bold ${cObj.badge}">
+              <span class="w-2 h-2 rounded-full ${cObj.bar}"></span>
+              ${t}: ${pct}% (${cnt}球)
+            </span>
+          `;
+        }).join('');
+
+        barContainer.innerHTML = `
+          <div class="w-full h-3.5 rounded-full overflow-hidden flex bg-slate-900 border border-emerald-800">${segs}</div>
+          <div class="flex flex-wrap gap-1.5 pt-1">${legends}</div>
+        `;
+      }
+
+      document.getElementById('cum-mix-overall-thead').innerHTML = `
+        <tr class="bg-emerald-950 text-emerald-300 border-b border-emerald-800 text-center">
+          <th class="py-2 px-2 text-left">項目</th>
+          <th class="py-2 px-2 text-amber-300">総球数</th>
+          ${activeTypes.map(t => `<th class="py-2 px-2">${t}</th>`).join('')}
+        </tr>
+      `;
+      document.getElementById('cum-mix-overall-tbody').innerHTML = `
+        <tr class="text-center font-bold">
+          <td class="py-2 px-2 text-left text-amber-300">通算割合 (%)</td>
+          <td class="py-2 px-2 text-white">${grandTotal > 0 ? '100.0%' : '---'}</td>
+          ${activeTypes.map(t => {
+            const cnt = overallCounts[t] || 0;
+            const pctStr = grandTotal > 0 ? ((cnt / grandTotal) * 100).toFixed(1) + '%' : '---';
+            return `<td class="py-2 px-2 ${cnt > 0 ? 'text-white' : 'text-slate-500'}">${pctStr}</td>`;
+          }).join('')}
+        </tr>
+        <tr class="text-center">
+          <td class="py-2 px-2 text-left text-slate-300">通算球数 (球)</td>
+          <td class="py-2 px-2 font-bold text-amber-300">${grandTotal}</td>
+          ${activeTypes.map(t => {
+            const cnt = overallCounts[t] || 0;
+            return `<td class="py-2 px-2 ${cnt > 0 ? 'text-slate-200' : 'text-slate-600'}">${cnt}</td>`;
+          }).join('')}
+        </tr>
+      `;
+
+      const firstColLabel = countViewMode === 'all' ? 'カウント (B-S)' : 'カウント状況';
+      document.getElementById('cum-mix-count-thead').innerHTML = `
+        <tr class="bg-emerald-950 text-emerald-300 border-b border-emerald-800 text-center">
+          <th class="py-2 px-2 text-left sticky left-0 bg-emerald-950 z-10 border-r border-emerald-800">${firstColLabel}</th>
+          <th class="py-2 px-2 text-amber-300">球数</th>
+          ${activeTypes.map(t => `<th class="py-2 px-2">${t}</th>`).join('')}
+        </tr>
+      `;
+
+      if (countViewMode === 'all') {
+        document.getElementById('cum-mix-count-tbody').innerHTML = ALL_COUNTS.map(c => {
+          const row = countMatrix[c];
+          const rowTotal = row.total;
+          const [bStr, sStr] = c.split('-');
+          let badgeColor = 'text-white';
+          if (c === '0-0') badgeColor = 'text-amber-300';
+          else if (sStr === '2') badgeColor = 'text-rose-300';
+          else if (bStr === '3') badgeColor = 'text-sky-300';
+
+          return `
+            <tr class="hover:bg-emerald-950/50 text-center">
+              <td class="py-2 px-2 text-left sticky left-0 bg-[#0b1610] z-10 border-r border-emerald-900/60 font-bold ${badgeColor}">${c}</td>
+              <td class="py-2 px-2 font-bold ${rowTotal > 0 ? 'text-amber-300' : 'text-slate-600'}">${rowTotal}</td>
+              ${activeTypes.map(t => {
+                const cnt = row.byType[t] || 0;
+                if (rowTotal === 0) return `<td class="py-2 px-2 text-slate-600">---</td>`;
+                const pct = ((cnt / rowTotal) * 100).toFixed(1);
+                const hl = cnt > 0 && (cnt / rowTotal) >= 0.4 ? 'font-bold text-amber-300' : (cnt > 0 ? 'text-white' : 'text-slate-500');
+                return `<td class="py-2 px-2 ${hl}">${pct}% <span class="text-[10px] font-normal text-slate-400">(${cnt})</span></td>`;
+              }).join('')}
+            </tr>
+          `;
+        }).join('');
+      } else {
+        document.getElementById('cum-mix-count-tbody').innerHTML = COUNT_SITUATIONS.map(sit => {
+          let sitTotal = 0;
+          const byType = {};
+          sit.counts.forEach(c => {
+            const r = countMatrix[c];
+            if (r) {
+              sitTotal += r.total;
+              Object.entries(r.byType).forEach(([t, cnt]) => {
+                byType[t] = (byType[t] || 0) + cnt;
+              });
+            }
+          });
+
+          return `
+            <tr class="hover:bg-emerald-950/50 text-center">
+              <td class="py-2 px-2 text-left sticky left-0 bg-[#0b1610] z-10 border-r border-emerald-900/60 font-bold text-sky-200">${sit.label}</td>
+              <td class="py-2 px-2 font-bold ${sitTotal > 0 ? 'text-amber-300' : 'text-slate-600'}">${sitTotal}</td>
+              ${activeTypes.map(t => {
+                const cnt = byType[t] || 0;
+                if (sitTotal === 0) return `<td class="py-2 px-2 text-slate-600">---</td>`;
+                const pct = ((cnt / sitTotal) * 100).toFixed(1);
+                const hl = cnt > 0 && (cnt / sitTotal) >= 0.4 ? 'font-bold text-amber-300' : (cnt > 0 ? 'text-white' : 'text-slate-500');
+                return `<td class="py-2 px-2 ${hl}">${pct}% <span class="text-[10px] font-normal text-slate-400">(${cnt})</span></td>`;
+              }).join('')}
+            </tr>
+          `;
+        }).join('');
+      }
+    }
+
+    // --- 通算成績Excel出力 ---
+    function exportCumulativeExcel() {
+      if (typeof XLSX === 'undefined') {
+        alert('Excelライブラリの読み込み中です。数秒後にお試しください。');
+        return;
+      }
+
+      const { batters, pitchers, mixList } = aggregateCumulativeData();
+      if (batters.length === 0 && pitchers.length === 0) {
+        alert('出力できる集計データがありません。先に試合Excelファイルを読み込んでください。');
+        return;
+      }
+
+      const wb = XLSX.utils.book_new();
+
+      const batterRows = batters
+        .sort((a, b) => b.pa - a.pa)
+        .map(b => {
+          const m = calcBatterMetrics(b);
+          return {
+            'チーム': b.teamName,
+            '選手名': b.name,
+            '試合': b.games,
+            '打席': b.pa,
+            '打数': b.ab,
+            '安打': b.h,
+            '打率': m.avgStr,
+            '出塁率': m.obpStr,
+            '長打率': m.slgStr,
+            'OPS': m.opsStr,
+            'RC': m.rcStr,
+            'RC27': m.rc27Str,
+            '打点': b.rbi,
+            '二塁打': b.doubles,
+            '三塁打': b.triples,
+            '本塁打': b.hr,
+            '四死球': b.bbHbp,
+            '三振': b.so,
+            '三振率': m.kPctStr,
+            '四球率': m.bbPctStr,
+            'BB/K': m.bbPerKStr,
+            'ボール球スイング': b.ballSwings
+          };
+        });
+      const wsBat = XLSX.utils.json_to_sheet(batterRows.length ? batterRows : [{ '選手名': 'データなし' }]);
+      XLSX.utils.book_append_sheet(wb, wsBat, '通算打者成績');
+
+      const pitcherRows = pitchers
+        .sort((a, b) => b.outs - a.outs)
+        .map(p => ({
+          'チーム': p.teamName,
+          '投手名': p.name,
+          '登板': p.games,
+          '投球回': formatInningsPitched(p.outs),
+          '球数': p.pitches,
+          '奪三振': p.so,
+          '与四死球': p.bbHbp,
+          '被安打': p.hitsAllowed,
+          '失点': p.runsAllowed,
+          'WHIP': p.outs > 0 ? ((p.hitsAllowed + p.bbHbp) / (p.outs / 3)).toFixed(2) : '---',
+          '奪三振率(K/9)': p.outs > 0 ? ((p.so * 27) / p.outs).toFixed(2) : '---',
+          'ストライク率': formatPct1(p.strikes, p.pitches),
+          '初球ストライク率': formatPct1(p.firstPitchStrikes, p.firstPitches)
+        }));
+      const wsPit = XLSX.utils.json_to_sheet(pitcherRows.length ? pitcherRows : [{ '投手名': 'データなし' }]);
+      XLSX.utils.book_append_sheet(wb, wsPit, '通算投手成績');
+
+      const mixRows = [];
+      mixList.forEach(item => {
+        const tot = Object.values(item.overall).reduce((s, v) => s + v, 0);
+        const oRow = {
+          'チーム': item.teamName,
+          '投手名': item.name,
+          '区分': '通算全体割合',
+          '総球数': tot
+        };
+        PITCH_TYPES.forEach(pt => {
+          const cnt = item.overall[pt] || 0;
+          oRow[pt] = tot > 0 ? `${((cnt / tot) * 100).toFixed(1)}% (${cnt}球)` : '0.0% (0球)';
+        });
+        mixRows.push(oRow);
+
+        ALL_COUNTS.forEach(c => {
+          const cObj = item.byCount[c] || {};
+          const cTot = Object.values(cObj).reduce((s, v) => s + v, 0);
+          const cRow = {
+            'チーム': item.teamName,
+            '投手名': item.name,
+            '区分': `カウント ${c}`,
+            '総球数': cTot
+          };
+          PITCH_TYPES.forEach(pt => {
+            const cnt = cObj[pt] || 0;
+            cRow[pt] = cTot > 0 ? `${((cnt / cTot) * 100).toFixed(1)}% (${cnt}球)` : '---';
+          });
+          mixRows.push(cRow);
+        });
+      });
+      const wsMix = XLSX.utils.json_to_sheet(mixRows.length ? mixRows : [{ '投手名': 'データなし' }]);
+      XLSX.utils.book_append_sheet(wb, wsMix, '通算球種配球割合');
+
+      const matchRows = importedMatches.filter(m => m.enabled).map(m => ({
+        '試合日': m.date,
+        '種別': m.dataTypeTag || '-',
+        '対戦カード': m.title,
+        'スコア': m.scoreSummary || '-',
+        'ファイル名': m.fileName
+      }));
+      const wsMatches = XLSX.utils.json_to_sheet(matchRows);
+      XLSX.utils.book_append_sheet(wb, wsMatches, '集計対象試合一覧');
+
+      const today = new Date().toISOString().split('T')[0];
+      XLSX.writeFile(wb, `${today}_通算成績まとめ.xlsx`);
+    }
+
+    // --- タブ切り替え ---
+    function switchTab(tab) {
+      ['import', 'batter', 'pitcher'].forEach(t => {
+        document.getElementById(`view-${t}`).classList.toggle('hidden', t !== tab);
+        document.getElementById(`tab-${t}`).className = t === tab
+          ? 'px-3 py-1.5 rounded bg-amber-500 text-black font-bold text-xs'
+          : 'px-3 py-1.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800 text-xs';
+      });
+      if (tab === 'batter') renderBatterPage();
+      if (tab === 'pitcher') renderPitcherPage();
+    }
+
+    // 初期化
+    saveMatchesStorage();
+    refreshTeamDropdowns();
+    renderImportMatchList();
+  </script>
+</body>
+</html>
