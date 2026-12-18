@@ -1,0 +1,2685 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BaseBallScore Pro - 通算成績・打者傾向・球種分析アプリ</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
+  <style>
+    body { background-color: #0b140e; color: #e2e8f0; font-family: sans-serif; }
+    .drop-active { border-color: #f59e0b !important; background-color: rgba(245, 158, 11, 0.12) !important; }
+    th.sortable { cursor: pointer; user-select: none; }
+    th.sortable:hover { background-color: #064e3b; color: #fcd34d; }
+
+    /* PDF印刷用スタイル */
+    @media print {
+      body { background-color: #ffffff !important; color: #0f172a !important; padding: 0 !important; margin: 0 !important; max-width: 100% !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+      body > *:not(#print-report-container) { display: none !important; }
+      #print-report-container { display: block !important; padding: 8mm !important; }
+      .print-page-break { page-break-after: always; }
+      .print-avoid-break { page-break-inside: avoid; break-inside: avoid; }
+      @page { size: A4 portrait; margin: 8mm; }
+    }
+  </style>
+</head>
+<body class="p-3 sm:p-5 max-w-7xl mx-auto">
+
+  <!-- ヘッダー -->
+  <header class="flex flex-wrap justify-between items-center border-b border-emerald-900 pb-3 mb-4 gap-2">
+    <div>
+      <h1 class="text-xl font-bold text-amber-400">📊 BaseBallScore Pro｜通算成績・打者傾向・配球＆球速集計</h1>
+      <p class="text-xs text-emerald-400 mt-0.5">試合ごとの詳細分析表Excelを複数読み込んで、打者成績・打者傾向・投手成績・球種別S率・カウント配球・コースヒートマップ・イニング別球速を集計＆PDF出力</p>
+    </div>
+    <div class="flex flex-wrap gap-1.5">
+      <button onclick="switchTab('import')" id="tab-import" class="px-3 py-1.5 rounded bg-amber-500 text-black font-bold text-xs">
+        📂 Excel読込・試合管理 (<span id="match-count-badge">0</span>件)
+      </button>
+      <button onclick="switchTab('batter')" id="tab-batter" class="px-3 py-1.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800 text-xs">
+        🏏 通算打者成績
+      </button>
+      <button onclick="switchTab('tendency')" id="tab-tendency" class="px-3 py-1.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800 text-xs">
+        🧭 通算打者傾向
+      </button>
+      <button onclick="switchTab('pitcher')" id="tab-pitcher" class="px-3 py-1.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800 text-xs">
+        ⚾ 通算投手・配球＆球速
+      </button>
+    </div>
+  </header>
+
+  <!-- 画面1：Excel読込・取込済み試合管理 -->
+  <main id="view-import" class="max-w-4xl mx-auto space-y-4">
+    <div id="drop-zone" class="bg-emerald-950/40 border-2 border-dashed border-emerald-700 rounded-xl p-6 text-center space-y-3 transition">
+      <div class="text-3xl">📥</div>
+      <div class="text-base font-bold text-amber-300">試合成績Excelファイルをドラッグ＆ドロップ（複数選択可）</div>
+      <p class="text-xs text-slate-400 max-w-2xl mx-auto">
+        スコア入力アプリから出力した <code class="text-sky-300">*_詳細分析表.xlsx</code> や <code class="text-sky-300">*_成績表.xlsx</code> をまとめて読み込めます。<br>
+        「打者成績」「打者傾向」「打者アプローチ」「投手成績」「球種別成績」「カウント配球」に加え、<br>
+        <span class="text-amber-300 font-bold">「コースヒートマップ（球種別×打者左右別）」「イニング別球速」</span>シートを自動解析＆PDF出力します。
+      </p>
+      <div class="pt-1 flex flex-wrap justify-center gap-2">
+        <label class="bg-amber-500 hover:bg-amber-400 text-black font-bold px-5 py-2.5 rounded-lg text-xs cursor-pointer shadow">
+          📂 Excelファイルを選択する（複数可）
+          <input type="file" id="excel-files-input" accept=".xlsx,.xls" multiple onchange="handleFileSelect(event)" class="hidden">
+        </label>
+        <button onclick="exportCumulativeExcel()" class="bg-emerald-700 hover:bg-emerald-600 text-white font-bold px-4 py-2.5 rounded-lg text-xs border border-emerald-400/60 shadow">
+          📤 通算成績をExcel出力
+        </button>
+      </div>
+    </div>
+
+    <div id="import-status-msg" class="hidden bg-emerald-900/60 border border-emerald-500 text-emerald-100 rounded-lg px-4 py-2.5 text-xs"></div>
+
+    <div class="bg-emerald-950/40 border border-emerald-900 rounded-lg p-4 space-y-3">
+      <div class="flex flex-wrap justify-between items-center border-b border-emerald-800 pb-2 gap-2">
+        <div>
+          <h2 class="text-sm font-bold text-amber-400">📋 読み込み済みの試合データ一覧</h2>
+          <p class="text-[11px] text-slate-400">チェックを外したファイルは通算集計から一時的に除外できます。</p>
+        </div>
+        <div class="flex gap-2">
+          <button onclick="toggleAllMatches(true)" class="bg-emerald-800 hover:bg-emerald-700 px-2.5 py-1 rounded text-xs text-white">全選択</button>
+          <button onclick="toggleAllMatches(false)" class="bg-slate-700 hover:bg-slate-600 px-2.5 py-1 rounded text-xs text-slate-200">全解除</button>
+          <button onclick="clearAllMatches()" class="bg-rose-800 hover:bg-rose-700 px-2.5 py-1 rounded text-xs text-white">全データ削除</button>
+        </div>
+      </div>
+
+      <div id="imported-match-list" class="space-y-2">
+        <div class="text-xs text-slate-400 text-center py-6">まだ試合Excelが読み込まれていません。上のボタンからファイルを選択してください。</div>
+      </div>
+    </div>
+  </main>
+
+  <!-- 画面2：通算打者成績 -->
+  <main id="view-batter" class="hidden space-y-4">
+    <div class="bg-emerald-950/40 border border-emerald-900 rounded-lg p-4 space-y-4">
+      <div class="flex flex-wrap justify-between items-center border-b border-emerald-800 pb-3 gap-2">
+        <div>
+          <h2 class="text-lg font-bold text-amber-400">🏏 選手別 通算打者成績</h2>
+          <p class="text-[11px] text-slate-400 mt-0.5">各行の「📄 PDF」ボタンで、その選手の通算成績・アプローチ指標・カウント別打率・打球方向をまとめたA4レポートをPDF出力できます。</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <select id="batter-team-select" onchange="onSelectTeamFilter(this.value)" class="bg-emerald-950 border border-amber-500/70 rounded px-3 py-1.5 text-xs font-bold text-white focus:outline-none">
+            <option value="__ALL__">全チーム表示</option>
+          </select>
+          <input type="text" id="batter-search-input" oninput="renderBatterPage()" placeholder="選手名で検索..." class="bg-emerald-950 border border-emerald-700 rounded px-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-400 w-36">
+          <button onclick="toggleAllDisplayedBattersPDF(true)" class="bg-emerald-800 hover:bg-emerald-700 text-white font-bold px-2.5 py-1.5 rounded text-xs border border-emerald-500/60">
+            全選択
+          </button>
+          <button onclick="toggleAllDisplayedBattersPDF(false)" class="bg-slate-700 hover:bg-slate-600 text-slate-200 font-bold px-2.5 py-1.5 rounded text-xs border border-slate-500/60">
+            全解除
+          </button>
+          <button onclick="exportSelectedBattersPDF()" class="bg-amber-500 hover:bg-amber-400 text-black font-bold px-3 py-1.5 rounded text-xs border border-amber-300 shadow">
+            📄 選択選手をPDF (<span id="selected-pdf-count">0</span>名)
+          </button>
+          <button onclick="exportAllBattersPDF()" class="bg-rose-700 hover:bg-rose-600 text-white font-bold px-3 py-1.5 rounded text-xs border border-rose-400/60 shadow">
+            📄 全打者まとめてPDF
+          </button>
+          <button onclick="exportCumulativeExcel()" class="bg-emerald-700 hover:bg-emerald-600 text-white font-bold px-3 py-1.5 rounded text-xs border border-emerald-400/60 shadow">
+            📥 通算Excel出力
+          </button>
+        </div>
+      </div>
+
+      <div id="cum-batter-summary" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-center"></div>
+
+      <div class="overflow-x-auto border border-emerald-800/80 rounded-lg">
+        <table class="w-full text-xs text-left border-collapse whitespace-nowrap">
+          <thead>
+            <tr class="bg-emerald-950 text-emerald-300 border-b border-emerald-800 text-center">
+              <th class="py-2 px-2 sticky left-0 bg-emerald-950 z-10 w-8" title="表示中の全選手を選択/解除">
+                <input type="checkbox" id="batter-pdf-check-all" onchange="toggleAllDisplayedBattersPDF(this.checked)" class="w-3.5 h-3.5 accent-amber-500 cursor-pointer">
+              </th>
+              <th class="py-2 px-2 text-left sticky left-8 bg-emerald-950 z-10">選手名</th>
+              <th class="py-2 px-2 text-rose-300">個別PDF</th>
+              <th onclick="sortBattersBy('games')" class="sortable py-2 px-1.5">試合</th>
+              <th onclick="sortBattersBy('pa')" class="sortable py-2 px-1.5">打席</th>
+              <th onclick="sortBattersBy('ab')" class="sortable py-2 px-1.5">打数</th>
+              <th onclick="sortBattersBy('h')" class="sortable py-2 px-1.5 text-amber-300">安打</th>
+              <th onclick="sortBattersBy('avg')" class="sortable py-2 px-2 text-amber-300">打率</th>
+              <th onclick="sortBattersBy('obp')" class="sortable py-2 px-2 text-emerald-300">出塁率</th>
+              <th onclick="sortBattersBy('slg')" class="sortable py-2 px-2 text-emerald-300">長打率</th>
+              <th onclick="sortBattersBy('ops')" class="sortable py-2 px-2 text-amber-400">OPS</th>
+              <th onclick="sortBattersBy('rc')" class="sortable py-2 px-2 text-cyan-300">RC</th>
+              <th onclick="sortBattersBy('rc27')" class="sortable py-2 px-2 text-cyan-300">RC27</th>
+              <th onclick="sortBattersBy('rbi')" class="sortable py-2 px-1.5 text-sky-300">打点</th>
+              <th onclick="sortBattersBy('doubles')" class="sortable py-2 px-1.5">二塁打</th>
+              <th onclick="sortBattersBy('triples')" class="sortable py-2 px-1.5">三塁打</th>
+              <th onclick="sortBattersBy('hr')" class="sortable py-2 px-1.5">本塁打</th>
+              <th onclick="sortBattersBy('bbHbp')" class="sortable py-2 px-1.5">四死球</th>
+              <th onclick="sortBattersBy('so')" class="sortable py-2 px-1.5">三振</th>
+              <th onclick="sortBattersBy('kPct')" class="sortable py-2 px-2 text-rose-300">三振率</th>
+              <th onclick="sortBattersBy('bbPct')" class="sortable py-2 px-2 text-sky-300">四球率</th>
+              <th onclick="sortBattersBy('bbPerK')" class="sortable py-2 px-2 text-indigo-300">BB/K</th>
+              <th onclick="sortBattersBy('ballSwingPct')" class="sortable py-2 px-2 text-purple-300">ボール球スイング率</th>
+            </tr>
+          </thead>
+          <tbody id="cum-batter-tbody" class="divide-y divide-emerald-900/60 bg-black/25"></tbody>
+          <tfoot id="cum-batter-tfoot" class="bg-emerald-950/90 font-bold text-amber-300 border-t-2 border-emerald-700"></tfoot>
+        </table>
+      </div>
+    </div>
+  </main>
+
+  <!-- 画面3：通算打者傾向（打球方向・タイプ・アプローチ・カウント別打率） -->
+  <main id="view-tendency" class="hidden space-y-4">
+    <div class="bg-emerald-950/40 border border-emerald-900 rounded-lg p-4 space-y-5">
+      <div class="flex flex-wrap justify-between items-center border-b border-emerald-800 pb-3 gap-2">
+        <div>
+          <h2 class="text-lg font-bold text-amber-400">🧭 選手別 通算打者傾向（打球方向・アプローチ・カウント別打率）</h2>
+          <p class="text-[11px] text-slate-400 mt-0.5">3方向傾向・11方向別分布・初球スイング率・ファーストストライクスイング率・カウント別打率を分析し、選手別PDFレポートを出力できます。</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <select id="tendency-team-select" onchange="onSelectTeamFilter(this.value)" class="bg-emerald-950 border border-amber-500/70 rounded px-3 py-1.5 text-xs font-bold text-white focus:outline-none">
+            <option value="__ALL__">全チーム表示</option>
+          </select>
+          <select id="tendency-player-select" onchange="renderTendencyPageDetail()" class="bg-emerald-950 border border-sky-500/70 rounded px-3 py-1.5 text-xs font-bold text-white focus:outline-none">
+            <option value="__ALL__">全打者合計（チーム傾向）</option>
+          </select>
+          <button onclick="exportSelectedTendencyPlayerPDF()" class="bg-rose-700 hover:bg-rose-600 text-white font-bold px-3 py-1.5 rounded text-xs border border-rose-400/60 shadow">
+            📄 表示中打者をPDF出力
+          </button>
+          <button onclick="exportCumulativeExcel()" class="bg-emerald-700 hover:bg-emerald-600 text-white font-bold px-3 py-1.5 rounded text-xs border border-emerald-400/60 shadow">
+            📥 通算Excel出力
+          </button>
+        </div>
+      </div>
+
+      <div id="tendency-summary-cards" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-center"></div>
+
+      <!-- アプローチ指標（初球スイング率・ファーストストライクスイング率） -->
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div class="bg-black/30 border border-purple-800/80 rounded-lg p-3 flex items-center justify-between">
+          <div>
+            <div class="text-xs font-bold text-purple-300">初球スイング率</div>
+            <div class="text-[10px] text-slate-400 mt-0.5">0-0カウントでスイングした割合</div>
+          </div>
+          <div id="tendency-first-pitch-swing" class="text-right">
+            <div class="text-lg font-bold text-purple-200">---</div>
+            <div class="text-[10px] text-slate-400">データ未収録</div>
+          </div>
+        </div>
+        <div class="bg-black/30 border border-indigo-800/80 rounded-lg p-3 flex items-center justify-between">
+          <div>
+            <div class="text-xs font-bold text-indigo-300">ファーストストライクスイング率</div>
+            <div class="text-[10px] text-slate-400 mt-0.5">最初のストライク投球でスイングした割合</div>
+          </div>
+          <div id="tendency-first-strike-swing" class="text-right">
+            <div class="text-lg font-bold text-indigo-200">---</div>
+            <div class="text-[10px] text-slate-400">データ未収録</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        <div class="lg:col-span-5 bg-black/30 border border-emerald-800/80 rounded-lg p-3 space-y-2">
+          <div class="flex justify-between items-center">
+            <h3 class="text-xs font-bold text-amber-300" id="tendency-field-title">🗺️ 通算 打球方向フィールド分布</h3>
+            <span class="text-[10px] text-slate-400">数値：累計打球数</span>
+          </div>
+          <div id="tendency-field-chart" class="mx-auto w-full max-w-[380px]"></div>
+          <div class="flex justify-between items-center text-[10px] text-slate-400 px-1">
+            <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-slate-800 border border-slate-500"></span>0本</span>
+            <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-sky-600/80"></span>少</span>
+            <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-amber-500"></span>中</span>
+            <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-rose-500"></span>多（集中）</span>
+          </div>
+        </div>
+
+        <div class="lg:col-span-7 space-y-3">
+          <div class="bg-black/30 border border-emerald-800/80 rounded-lg p-3 space-y-2">
+            <h3 class="text-xs font-bold text-sky-300">📊 3方向バランス（左・中・右）</h3>
+            <div id="tendency-3dir-bar"></div>
+          </div>
+
+          <div class="bg-black/30 border border-emerald-800/80 rounded-lg p-3 space-y-2">
+            <h3 class="text-xs font-bold text-emerald-300">📈 打球結果タイプ構成</h3>
+            <div id="tendency-type-bar"></div>
+          </div>
+
+          <div class="bg-black/30 border border-emerald-800/80 rounded-lg p-3 space-y-2">
+            <h3 class="text-xs font-bold text-amber-300">🔢 カウント別打率</h3>
+            <div id="tendency-count-avg-grid" class="grid grid-cols-3 sm:grid-cols-4 gap-1.5 text-center text-xs"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="space-y-2 pt-2 border-t border-emerald-800/80">
+        <div class="flex flex-wrap justify-between items-center gap-1">
+          <h3 class="text-sm font-bold text-amber-300">📋 選手別 通算打球傾向一覧</h3>
+          <span class="text-[10px] text-slate-400">※選手名クリックで上の分布図に表示／右端のPDFボタンで個別レポート出力</span>
+        </div>
+        <div class="overflow-x-auto border border-emerald-800/80 rounded-lg">
+          <table class="w-full text-xs text-center border-collapse whitespace-nowrap">
+            <thead>
+              <tr class="bg-emerald-950 text-emerald-300 border-b border-emerald-800">
+                <th class="py-2 px-2 text-left sticky left-0 bg-emerald-950 z-10">選手名</th>
+                <th class="py-2 px-2 text-rose-300">PDF</th>
+                <th class="py-2 px-1.5 text-amber-300">記録打球</th>
+                <th class="py-2 px-1.5 text-sky-300">安打</th>
+                <th class="py-2 px-2 text-amber-300">打球安打率</th>
+                <th class="py-2 px-2 text-amber-200">左(%)</th>
+                <th class="py-2 px-2 text-emerald-200">中(%)</th>
+                <th class="py-2 px-2 text-sky-200">右(%)</th>
+                <th class="py-2 px-1.5">単打</th>
+                <th class="py-2 px-1.5">長打</th>
+                <th class="py-2 px-2 text-sky-300">ゴロ率</th>
+                <th class="py-2 px-2 text-emerald-300">フライ率</th>
+                <th class="py-2 px-1.5">左</th>
+                <th class="py-2 px-1.5">左中</th>
+                <th class="py-2 px-1.5">中</th>
+                <th class="py-2 px-1.5">右中</th>
+                <th class="py-2 px-1.5">右</th>
+                <th class="py-2 px-1.5">三</th>
+                <th class="py-2 px-1.5">遊</th>
+                <th class="py-2 px-1.5">二</th>
+                <th class="py-2 px-1.5">一</th>
+                <th class="py-2 px-1.5">投</th>
+                <th class="py-2 px-1.5">捕</th>
+              </tr>
+            </thead>
+            <tbody id="cum-tendency-tbody" class="divide-y divide-emerald-900/60 bg-black/25"></tbody>
+            <tfoot id="cum-tendency-tfoot" class="bg-emerald-950/90 font-bold text-amber-300 border-t-2 border-emerald-700"></tfoot>
+          </table>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- 画面4：通算投手成績・通算球種別ストライク率・カウント別配球・コースヒートマップ・イニング別球速 -->
+  <main id="view-pitcher" class="hidden space-y-4">
+    <div class="bg-emerald-950/40 border border-emerald-900 rounded-lg p-4 space-y-5">
+      <div class="flex flex-wrap justify-between items-center border-b border-emerald-800 pb-3 gap-2">
+        <div>
+          <h2 class="text-lg font-bold text-amber-400">⚾ 投手別 通算成績・球種別S率＆空振り率・カウント別配球・コース分布・イニング別球速</h2>
+          <p class="text-[11px] text-slate-400 mt-0.5">投手ごとの通算投球成績に加え、「_球種別成績」「_カウント配球」「_コースヒートマップ」「_イニング別球速」を集計しPDFレポートに出力できます。</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <select id="pitcher-team-select" onchange="onSelectTeamFilter(this.value)" class="bg-emerald-950 border border-amber-500/70 rounded px-3 py-1.5 text-xs font-bold text-white focus:outline-none">
+            <option value="__ALL__">全チーム表示</option>
+          </select>
+          <button onclick="toggleAllDisplayedPitchersPDF(true)" class="bg-emerald-800 hover:bg-emerald-700 text-white font-bold px-2.5 py-1.5 rounded text-xs border border-emerald-500/60">
+            全選択
+          </button>
+          <button onclick="toggleAllDisplayedPitchersPDF(false)" class="bg-slate-700 hover:bg-slate-600 text-slate-200 font-bold px-2.5 py-1.5 rounded text-xs border border-slate-500/60">
+            全解除
+          </button>
+          <button onclick="exportSelectedPitchersPDF()" class="bg-amber-500 hover:bg-amber-400 text-black font-bold px-3 py-1.5 rounded text-xs border border-amber-300 shadow">
+            📄 選択投手をPDF (<span id="selected-pitcher-pdf-count">0</span>名)
+          </button>
+          <button onclick="exportAllPitchersPDF()" class="bg-rose-700 hover:bg-rose-600 text-white font-bold px-3 py-1.5 rounded text-xs border border-rose-400/60 shadow">
+            📄 全投手まとめてPDF
+          </button>
+          <button onclick="exportCumulativeExcel()" class="bg-emerald-700 hover:bg-emerald-600 text-white font-bold px-3 py-1.5 rounded text-xs border border-emerald-400/60 shadow">
+            📥 通算Excel出力
+          </button>
+        </div>
+      </div>
+
+      <div id="cum-pitcher-summary" class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-center"></div>
+
+      <div class="space-y-2">
+        <div class="flex justify-between items-center">
+          <h3 class="text-sm font-bold text-rose-300">⚾ 投手別 通算成績一覧</h3>
+          <span class="text-[10px] text-slate-400">※通算平均球速は各試合の計測球数で加重平均しています</span>
+        </div>
+        <div class="overflow-x-auto border border-emerald-800/80 rounded-lg">
+          <table class="w-full text-xs text-left border-collapse whitespace-nowrap">
+            <thead>
+              <tr class="bg-emerald-950 text-emerald-300 border-b border-emerald-800 text-center">
+                <th class="py-2 px-2 sticky left-0 bg-emerald-950 z-10 w-8" title="表示中の全投手を選択/解除">
+                  <input type="checkbox" id="pitcher-pdf-check-all" onchange="toggleAllDisplayedPitchersPDF(this.checked)" class="w-3.5 h-3.5 accent-amber-500 cursor-pointer">
+                </th>
+                <th class="py-2 px-2 text-left sticky left-8 bg-emerald-950 z-10">投手名</th>
+                <th class="py-2 px-2 text-rose-300">個別PDF</th>
+                <th class="py-2 px-2">登板</th>
+                <th class="py-2 px-2 text-amber-300">投球回</th>
+                <th class="py-2 px-2">球数</th>
+                <th class="py-2 px-2 text-sky-300">奪三振</th>
+                <th class="py-2 px-2">与四死球</th>
+                <th class="py-2 px-2">被安打</th>
+                <th class="py-2 px-2 text-rose-400">失点</th>
+                <th class="py-2 px-2 text-amber-400">最高球速</th>
+                <th class="py-2 px-2 text-cyan-300">平均球速</th>
+                <th class="py-2 px-2">WHIP</th>
+                <th class="py-2 px-2">奪三振率(K/9)</th>
+                <th class="py-2 px-2">ストライク率</th>
+                <th class="py-2 px-2 text-emerald-300">初球ストライク率</th>
+              </tr>
+            </thead>
+            <tbody id="cum-pitcher-tbody" class="divide-y divide-emerald-900/60 bg-black/25"></tbody>
+            <tfoot id="cum-pitcher-tfoot" class="bg-emerald-950/90 font-bold text-amber-300 border-t-2 border-emerald-700"></tfoot>
+          </table>
+        </div>
+      </div>
+
+      <div class="bg-black/40 border border-emerald-800/80 rounded-lg p-3 flex flex-wrap justify-between items-center gap-2">
+        <div class="flex items-center gap-2">
+          <span class="text-xs font-bold text-amber-300">🎯 分析対象投手:</span>
+          <select id="cum-mix-pitcher-select" onchange="onSelectMixPitcher(this.value)" class="bg-emerald-950 border border-amber-500/70 rounded px-3 py-1.5 text-xs font-bold text-white focus:outline-none">
+            <option value="__ALL__">全投手合計</option>
+          </select>
+        </div>
+        <div class="flex flex-wrap items-center gap-3 text-xs font-bold">
+          <span id="cum-mix-total-badge" class="text-emerald-300">通算対象投球数: 0球</span>
+          <span id="cum-mix-speed-badge" class="text-cyan-300">通算MAX: --- / 通算AVG: ---</span>
+          <button onclick="exportSelectedMixPitcherPDF()" class="bg-rose-700 hover:bg-rose-600 text-white font-bold px-3 py-1 rounded text-xs border border-rose-400/60 shadow">
+            📄 表示中投手をPDF出力
+          </button>
+        </div>
+      </div>
+
+      <div class="space-y-2">
+        <div class="flex flex-wrap justify-between items-center gap-1">
+          <h3 class="text-sm font-bold text-amber-300">📊 通算 球種別詳細成績（割合・S率・空振り率・対左右S率・球速）</h3>
+          <span class="text-[10px] text-slate-400">※「_球種別成績」シートのデータを通算合算して表示します</span>
+        </div>
+        <div id="cum-mix-bar-container" class="bg-black/30 border border-emerald-900/80 rounded-lg p-2.5 space-y-2"></div>
+        <div class="overflow-x-auto border border-emerald-800/80 rounded-lg">
+          <table class="w-full text-xs text-center border-collapse whitespace-nowrap">
+            <thead>
+              <tr class="bg-emerald-950 text-emerald-300 border-b border-emerald-800">
+                <th class="py-2 px-2 text-left sticky left-0 bg-emerald-950 z-10">球種</th>
+                <th class="py-2 px-2 text-amber-300">投球数</th>
+                <th class="py-2 px-2">投球割合</th>
+                <th class="py-2 px-2 text-emerald-300">ストライク数</th>
+                <th class="py-2 px-2 text-emerald-300">ストライク率</th>
+                <th class="py-2 px-2 text-purple-300">空振り数</th>
+                <th class="py-2 px-2 text-purple-300">空振り率</th>
+                <th class="py-2 px-2">ファール</th>
+                <th class="py-2 px-2">ボール</th>
+                <th class="py-2 px-2 text-cyan-300">平均球速</th>
+                <th class="py-2 px-2 text-amber-400">最高球速</th>
+                <th class="py-2 px-2 text-amber-200">対右(球数)</th>
+                <th class="py-2 px-2 text-amber-200">対右S率</th>
+                <th class="py-2 px-2 text-sky-200">対左(球数)</th>
+                <th class="py-2 px-2 text-sky-200">対左S率</th>
+              </tr>
+            </thead>
+            <tbody id="cum-pitchtype-detail-tbody" class="divide-y divide-emerald-900/60 bg-black/25"></tbody>
+            <tfoot id="cum-pitchtype-detail-tfoot" class="bg-emerald-950/90 font-bold text-amber-300 border-t-2 border-emerald-700"></tfoot>
+          </table>
+        </div>
+      </div>
+
+      <!-- カウント別球種割合 -->
+      <div class="space-y-2 pt-1">
+        <div class="flex flex-wrap justify-between items-center gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-sky-300">🔢 通算 カウント別球種割合</h3>
+            <p class="text-[10px] text-slate-400">各試合Excelの「_カウント配球」シートを合算し、カウント別の通算配球傾向を表示します。</p>
+          </div>
+          <div class="flex bg-black/40 p-1 rounded border border-emerald-800">
+            <button type="button" onclick="switchCountMode('all')" id="btn-cmode-all" class="px-2.5 py-1 rounded text-xs font-bold bg-sky-500 text-black">全12カウント</button>
+            <button type="button" onclick="switchCountMode('situation')" id="btn-cmode-sit" class="px-2.5 py-1 rounded text-xs font-bold text-emerald-300 hover:bg-emerald-900">カウント傾向別</button>
+          </div>
+        </div>
+
+        <div class="overflow-x-auto border border-emerald-800/80 rounded-lg">
+          <table class="w-full text-xs text-center border-collapse whitespace-nowrap">
+            <thead id="cum-mix-count-thead"></thead>
+            <tbody id="cum-mix-count-tbody" class="divide-y divide-emerald-900/60 bg-black/25"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- イニング別球速（画面表示＋PDF出力対応） -->
+      <div class="space-y-2 pt-2 border-t border-emerald-800/80">
+        <div class="flex flex-wrap justify-between items-center gap-1">
+          <div>
+            <h3 class="text-sm font-bold text-cyan-300">⚡ 通算 イニング別球速推移（平均・最高）</h3>
+            <p class="text-[10px] text-slate-400">各試合Excelの「_イニング別球速」シート（または一球ごとのイニング＆球速列）から集計します。</p>
+          </div>
+        </div>
+        <div id="cum-inning-speed-container" class="bg-black/30 border border-emerald-900/80 rounded-lg p-3 overflow-x-auto">
+          <div class="text-xs text-slate-400 text-center py-3">イニング別球速データがまだありません（「_イニング別球速」シートを含むExcelを読み込んでください）</div>
+        </div>
+      </div>
+
+      <!-- 球種別×打者左右別 コースヒートマップ（画面表示＋PDF出力対応） -->
+      <div class="space-y-2 pt-2 border-t border-emerald-800/80">
+        <div class="flex flex-wrap justify-between items-center gap-1">
+          <div>
+            <h3 class="text-sm font-bold text-amber-300">🎯 球種別 × 打者左右別 コースヒートマップ（3×3ゾーン）</h3>
+            <p class="text-[10px] text-slate-400">各試合Excelの「_コースヒートマップ」シートから集計し、PDFレポートにも出力します。</p>
+          </div>
+        </div>
+        <div id="cum-course-heatmap-container" class="bg-black/30 border border-emerald-900/80 rounded-lg p-3">
+          <div class="text-xs text-slate-400 text-center py-3">コースヒートマップデータがまだありません（「_コースヒートマップ」シートを含むExcelを読み込んでください）</div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- PDF印刷専用コンテナ（通常画面では非表示） -->
+  <div id="print-report-container" class="hidden"></div>
+
+  <script>
+    // --- 定数・カラー設定 ---
+    const PITCH_TYPES = [
+      'ストレート', 'ツーシーム', 'スライダー', 'カーブ',
+      'チェンジアップ', 'シンカー', 'シュート', 'フォーク'
+    ];
+
+    const PITCH_TYPE_COLORS = {
+      'ストレート': { bar: 'bg-rose-500', badge: 'text-rose-300 border-rose-700/80 bg-rose-950/60' },
+      'ツーシーム': { bar: 'bg-orange-500', badge: 'text-orange-300 border-orange-700/80 bg-orange-950/60' },
+      'スライダー': { bar: 'bg-sky-400', badge: 'text-sky-300 border-sky-700/80 bg-sky-950/60' },
+      'カーブ': { bar: 'bg-indigo-400', badge: 'text-indigo-300 border-indigo-700/80 bg-indigo-950/60' },
+      'チェンジアップ': { bar: 'bg-emerald-400', badge: 'text-emerald-300 border-emerald-700/80 bg-emerald-950/60' },
+      'シンカー': { bar: 'bg-teal-400', badge: 'text-teal-300 border-teal-700/80 bg-teal-950/60' },
+      'シュート': { bar: 'bg-amber-400', badge: 'text-amber-300 border-amber-700/80 bg-amber-950/60' },
+      'フォーク': { bar: 'bg-purple-400', badge: 'text-purple-300 border-purple-700/80 bg-purple-950/60' }
+    };
+
+    const ALL_COUNTS = [
+      '0-0', '0-1', '0-2',
+      '1-0', '1-1', '1-2',
+      '2-0', '2-1', '2-2',
+      '3-0', '3-1', '3-2'
+    ];
+
+    const COUNT_SITUATIONS = [
+      { id: 'first', label: '初球 (0-0)', counts: ['0-0'] },
+      { id: 'ahead', label: '投手有利 (0-1, 0-2, 1-2)', counts: ['0-1', '0-2', '1-2'] },
+      { id: 'even', label: '並行カウント (1-1, 2-2)', counts: ['1-1', '2-2'] },
+      { id: 'behind', label: '打者有利 (1-0, 2-0, 2-1, 3-0, 3-1)', counts: ['1-0', '2-0', '2-1', '3-0', '3-1'] },
+      { id: 'full', label: 'フルカウント (3-2)', counts: ['3-2'] },
+      { id: 'two_strikes', label: '追い込み・2S全体 (0-2, 1-2, 2-2, 3-2)', counts: ['0-2', '1-2', '2-2', '3-2'] }
+    ];
+
+    const FIELD_DIRECTION_POSITIONS = [
+      { id: '左',     label: '左',     x: 20, y: 31 },
+      { id: '左中間', label: '左中間', x: 35, y: 20 },
+      { id: '中',     label: '中',     x: 50, y: 14 },
+      { id: '右中間', label: '右中間', x: 65, y: 20 },
+      { id: '右',     label: '右',     x: 80, y: 31 },
+      { id: '三',     label: '三',     x: 27, y: 58 },
+      { id: '遊',     label: '遊',     x: 37, y: 45 },
+      { id: '二',     label: '二',     x: 63, y: 45 },
+      { id: '一',     label: '一',     x: 73, y: 58 },
+      { id: '投',     label: '投',     x: 50, y: 63 },
+      { id: '捕',     label: '捕',     x: 50, y: 86 }
+    ];
+    const DIR_IDS = FIELD_DIRECTION_POSITIONS.map(p => p.id);
+
+    // 3x3 ストライクゾーン定義（左上〜右下）
+    const ZONE_LABELS = [
+      '左上', '上中', '右上',
+      '左中', 'ど真ん中', '右中',
+      '左下', '下中', '右下'
+    ];
+
+    // --- 状態管理 ---
+    let importedMatches = JSON.parse(localStorage.getItem('bb_cum_matches_v3') || localStorage.getItem('bb_cum_matches_v2') || '[]');
+    let selectedTeamFilter = '__ALL__';
+    let selectedTendencyPlayer = '__ALL__';
+    let selectedMixPitcher = '__ALL__';
+    let countViewMode = 'all';
+    let batterSortKey = 'pa';
+    let batterSortAsc = false;
+    let selectedPdfBatters = new Set();
+    let selectedPdfPitchers = new Set();
+
+    function saveMatchesStorage() {
+      localStorage.setItem('bb_cum_matches_v3', JSON.stringify(importedMatches));
+      document.getElementById('match-count-badge').innerText = importedMatches.length;
+    }
+
+    // --- ドラッグ＆ドロップ設定 ---
+    const dropZone = document.getElementById('drop-zone');
+    dropZone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropZone.classList.add('drop-active');
+    });
+    dropZone.addEventListener('dragleave', () => {
+      dropZone.classList.remove('drop-active');
+    });
+    dropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('drop-active');
+      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        processExcelFiles(Array.from(e.dataTransfer.files));
+      }
+    });
+
+    function handleFileSelect(event) {
+      const files = Array.from(event.target.files || []);
+      if (files.length > 0) processExcelFiles(files);
+      event.target.value = '';
+    }
+
+    // --- パースヘルパー ---
+    function parseInningsToOuts(ipVal) {
+      if (ipVal === null || ipVal === undefined) return 0;
+      const str = String(ipVal).trim();
+      if (!str || str === '0') return 0;
+      const parts = str.split(/\s+/);
+      let outs = 0;
+      parts.forEach(part => {
+        if (part.includes('/')) {
+          const [num, den] = part.split('/').map(Number);
+          if (den === 3 && !isNaN(num)) outs += num;
+        } else {
+          const full = parseFloat(part);
+          if (!isNaN(full)) {
+            const whole = Math.floor(full);
+            const frac = Math.round((full - whole) * 10);
+            outs += whole * 3 + (frac === 1 ? 1 : frac === 2 ? 2 : 0);
+          }
+        }
+      });
+      return outs;
+    }
+
+    function parseSpeedNumber(val) {
+      if (val === null || val === undefined) return 0;
+      const str = String(val).trim();
+      if (!str || str === '---') return 0;
+      const m = str.match(/(\d+(?:\.\d+)?)/);
+      if (!m) return 0;
+      const num = parseFloat(m[1]);
+      return isNaN(num) ? 0 : num;
+    }
+
+    function parsePctNumber(val) {
+      if (val === null || val === undefined) return 0;
+      const str = String(val).trim();
+      if (!str || str === '---') return 0;
+      const num = parseFloat(str.replace('%', ''));
+      return isNaN(num) ? 0 : num;
+    }
+
+    function parseInningNum(val) {
+      if (val === null || val === undefined) return 0;
+      const m = String(val).match(/(\d+)/);
+      return m ? parseInt(m[1], 10) : 0;
+    }
+
+    async function processExcelFiles(files) {
+      if (typeof XLSX === 'undefined') {
+        alert('Excelライブラリの読み込み中です。数秒後にお試しください。');
+        return;
+      }
+
+      let addedCount = 0;
+      let skippedCount = 0;
+      let errorCount = 0;
+
+      for (const file of files) {
+        try {
+          const buffer = await file.arrayBuffer();
+          const wb = XLSX.read(new Uint8Array(buffer), { type: 'array' });
+
+          if (importedMatches.some(m => m.fileName === file.name)) {
+            skippedCount++;
+            continue;
+          }
+
+          const parsedMatch = extractMatchFromWorkbook(wb, file.name);
+          if (!parsedMatch) {
+            errorCount++;
+            continue;
+          }
+
+          importedMatches.push(parsedMatch);
+          addedCount++;
+        } catch (err) {
+          console.error(err);
+          errorCount++;
+        }
+      }
+
+      saveMatchesStorage();
+      refreshTeamDropdowns();
+      renderImportMatchList();
+
+      const msgEl = document.getElementById('import-status-msg');
+      msgEl.classList.remove('hidden');
+      msgEl.innerHTML = `✅ 処理完了：新規追加 <strong>${addedCount}件</strong> ／ 重複スキップ <strong>${skippedCount}件</strong>${errorCount > 0 ? ` ／ 形式エラー <strong>${errorCount}件</strong>` : ''}`;
+    }
+
+    function extractMatchFromWorkbook(wb, fileName) {
+      const sheetNames = wb.SheetNames;
+      const batterSheets = sheetNames.filter(n => n.endsWith('_打者成績'));
+      const tendencySheets = sheetNames.filter(n => n.endsWith('_打者傾向'));
+      const approachSheets = sheetNames.filter(n => n.endsWith('_打者アプローチ') || n.endsWith('_カウント別打率'));
+      const pitcherSheets = sheetNames.filter(n => n.endsWith('_投手成績'));
+      const pitchTypeSheets = sheetNames.filter(n => n.endsWith('_球種別成績'));
+      const countMixSheets = sheetNames.filter(n => n.endsWith('_カウント配球'));
+      const courseHeatSheets = sheetNames.filter(n => n.endsWith('_コースヒートマップ') || n.endsWith('_コース分布'));
+      const inningSpeedSheets = sheetNames.filter(n => n.endsWith('_イニング別球速'));
+
+      if (batterSheets.length === 0 && pitcherSheets.length === 0 && tendencySheets.length === 0 && pitchTypeSheets.length === 0) {
+        return null;
+      }
+
+      const baseName = fileName.replace(/\.(xlsx|xls)$/i, '').replace(/_(詳細分析表|成績表)$/, '');
+      let matchDate = '日付不明';
+      let matchTitle = baseName;
+      const dateMatch = baseName.match(/^(\d{4}-\d{2}-\d{2})_(.+)$/);
+      if (dateMatch) {
+        matchDate = dateMatch[1];
+        matchTitle = dateMatch[2];
+      }
+
+      const teamPrefixes = new Set();
+      batterSheets.forEach(n => teamPrefixes.add(n.replace(/_打者成績$/, '')));
+      tendencySheets.forEach(n => teamPrefixes.add(n.replace(/_打者傾向$/, '')));
+      approachSheets.forEach(n => teamPrefixes.add(n.replace(/_(打者アプローチ|カウント別打率)$/, '')));
+      pitcherSheets.forEach(n => teamPrefixes.add(n.replace(/_投手成績$/, '')));
+      pitchTypeSheets.forEach(n => teamPrefixes.add(n.replace(/_球種別成績$/, '')));
+      countMixSheets.forEach(n => teamPrefixes.add(n.replace(/_カウント配球$/, '')));
+      courseHeatSheets.forEach(n => teamPrefixes.add(n.replace(/_(コースヒートマップ|コース分布)$/, '')));
+      inningSpeedSheets.forEach(n => teamPrefixes.add(n.replace(/_イニング別球速$/, '')));
+
+      const teamsData = {};
+
+      teamPrefixes.forEach(teamPrefix => {
+        // 1. 打者成績
+        const batters = [];
+        const bSheetName = `${teamPrefix}_打者成績`;
+        if (sheetNames.includes(bSheetName)) {
+          XLSX.utils.sheet_to_json(wb.Sheets[bSheetName]).forEach(r => {
+            if (!r['選手名'] || String(r['選手名']).includes('未選択') || String(r['選手名']).includes('未登録')) return;
+            const pa = Number(r['打席']) || 0;
+            const ab = Number(r['打数']) || 0;
+            const h = Number(r['安打']) || 0;
+            const doubles = Number(r['二塁打']) || 0;
+            const triples = Number(r['三塁打']) || 0;
+            const hr = Number(r['本塁打']) || 0;
+            const bbHbp = Number(r['四死球']) || 0;
+            const so = Number(r['三振']) || 0;
+            const rbi = Number(r['打点']) || 0;
+            const ballSwings = Number(r['ボール球スイング']) || Number(r['ボール球スイング数']) || 0;
+            const totalSwings = Number(r['総スイング']) || Number(r['総スイング数']) || Number(r['スイング数']) || Number(r['全スイング']) || Number(r['全スイング数']) || 0;
+            const sacTotal = Math.max(0, pa - ab - bbHbp);
+
+            const firstPitchTotal = Number(r['初球機会']) || Number(r['初球数']) || 0;
+            const firstPitchSwings = Number(r['初球スイング']) || Number(r['初球スイング数']) || 0;
+            const firstStrikeTotal = Number(r['ファーストストライク機会']) || Number(r['ファーストストライク数']) || 0;
+            const firstStrikeSwings = Number(r['ファーストストライクスイング']) || Number(r['ファーストストライクスイング数']) || 0;
+
+            batters.push({
+              name: String(r['選手名']).trim(),
+              pa, ab, h, doubles, triples, hr, bbHbp, sacTotal, so, rbi, ballSwings, totalSwings,
+              firstPitchTotal, firstPitchSwings, firstStrikeTotal, firstStrikeSwings
+            });
+          });
+        }
+
+        // 2. 打者傾向
+        const tendencies = [];
+        const tSheetName = `${teamPrefix}_打者傾向`;
+        if (sheetNames.includes(tSheetName)) {
+          XLSX.utils.sheet_to_json(wb.Sheets[tSheetName]).forEach(r => {
+            const pName = String(r['選手名'] || '').trim();
+            if (!pName || pName === 'チーム合計' || pName.includes('未選択') || pName.includes('未登録')) return;
+            const byDir = {};
+            DIR_IDS.forEach(d => { byDir[d] = Number(r[`方向_${d}`]) || 0; });
+
+            const countStats = {};
+            ALL_COUNTS.forEach(c => {
+              const abVal = Number(r[`カウント_${c}_打数`]);
+              const hVal = Number(r[`カウント_${c}_安打`]);
+              if (!isNaN(abVal) || !isNaN(hVal)) {
+                countStats[c] = { ab: abVal || 0, h: hVal || 0 };
+              }
+            });
+
+            const dirType = {
+              left:   { grounders: Number(r['左_ゴロ']) || 0, flies: Number(r['左_フライ']) || 0, singles: Number(r['左_単打']) || 0, xbh: Number(r['左_長打']) || 0 },
+              center: { grounders: Number(r['中_ゴロ']) || 0, flies: Number(r['中_フライ']) || 0, singles: Number(r['中_単打']) || 0, xbh: Number(r['中_長打']) || 0 },
+              right:  { grounders: Number(r['右_ゴロ']) || 0, flies: Number(r['右_フライ']) || 0, singles: Number(r['右_単打']) || 0, xbh: Number(r['右_長打']) || 0 }
+            };
+
+            tendencies.push({
+              name: pName,
+              total: Number(r['記録打球数']) || 0,
+              hits: Number(r['打球安打数']) || 0,
+              left: Number(r['左方向(本)']) || 0,
+              center: Number(r['中方向(本)']) || 0,
+              right: Number(r['右方向(本)']) || 0,
+              singles: Number(r['単打(本)']) || 0,
+              xbh: Number(r['長打(本)']) || 0,
+              grounders: Number(r['ゴロ/併殺(本)']) || 0,
+              flies: Number(r['フライ/犠飛(本)']) || 0,
+              byDir,
+              dirType,
+              firstPitchTotal: Number(r['初球機会']) || Number(r['初球数']) || 0,
+              firstPitchSwings: Number(r['初球スイング']) || Number(r['初球スイング数']) || 0,
+              firstStrikeTotal: Number(r['ファーストストライク機会']) || Number(r['ファーストストライク数']) || 0,
+              firstStrikeSwings: Number(r['ファーストストライクスイング']) || Number(r['ファーストストライクスイング数']) || 0,
+              countStats
+            });
+          });
+        }
+
+        // 2b. 専用「_打者アプローチ」シート
+        const apSheetName = `${teamPrefix}_打者アプローチ`;
+        const approachByPlayer = {};
+        if (sheetNames.includes(apSheetName)) {
+          XLSX.utils.sheet_to_json(wb.Sheets[apSheetName]).forEach(r => {
+            const pName = String(r['選手名'] || '').trim();
+            if (!pName || pName === 'チーム合計' || pName.includes('未選択') || pName.includes('未登録')) return;
+            approachByPlayer[pName] = {
+              firstPitchTotal: Number(r['初球機会']) || Number(r['初球数']) || 0,
+              firstPitchSwings: Number(r['初球スイング']) || Number(r['初球スイング数']) || 0,
+              firstStrikeTotal: Number(r['ファーストストライク機会']) || Number(r['ファーストストライク数']) || 0,
+              firstStrikeSwings: Number(r['ファーストストライクスイング']) || Number(r['ファーストストライクスイング数']) || 0,
+              totalSwings: Number(r['総スイング']) || Number(r['総スイング数']) || Number(r['スイング数']) || Number(r['全スイング']) || Number(r['全スイング数']) || 0,
+              ballSwings: Number(r['ボール球スイング']) || Number(r['ボール球スイング数']) || 0
+            };
+          });
+        }
+
+        // 2c. 専用「_カウント別打率」シート
+        const cavgSheetName = `${teamPrefix}_カウント別打率`;
+        const countAvgByPlayer = {};
+        if (sheetNames.includes(cavgSheetName)) {
+          XLSX.utils.sheet_to_json(wb.Sheets[cavgSheetName]).forEach(r => {
+            const pName = String(r['選手名'] || '').trim();
+            const c = String(r['カウント'] || '').trim();
+            if (!pName || !ALL_COUNTS.includes(c)) return;
+            if (!countAvgByPlayer[pName]) countAvgByPlayer[pName] = {};
+            countAvgByPlayer[pName][c] = {
+              ab: Number(r['打数']) || 0,
+              h: Number(r['安打']) || 0
+            };
+          });
+        }
+
+        // 3. 投手成績
+        const pitchers = [];
+        const pSheetName = `${teamPrefix}_投手成績`;
+        if (sheetNames.includes(pSheetName)) {
+          XLSX.utils.sheet_to_json(wb.Sheets[pSheetName]).forEach(r => {
+            if (!r['投手名'] || r['投手名'] === '記録なし' || String(r['投手名']).includes('未選択') || String(r['投手名']).includes('未登録')) return;
+            const pCount = Number(r['球数']) || 0;
+            const maxSpd = parseSpeedNumber(r['最高球速']);
+            const avgSpd = parseSpeedNumber(r['平均球速']);
+            const sRate = parsePctNumber(r['ストライク率']);
+            const rawStrikes = Number(r['ストライク数']);
+            const strikes = !isNaN(rawStrikes) ? rawStrikes : (pCount > 0 && sRate > 0 ? Math.round(pCount * sRate / 100) : 0);
+            const firstS = Number(r['初球ストライク数']) || 0;
+            const firstP = Number(r['初球数']) || 0;
+            const spdCnt = avgSpd > 0 ? Math.max(1, pCount) : 0;
+
+            pitchers.push({
+              name: String(r['投手名']).trim(),
+              outs: parseInningsToOuts(r['投球回']),
+              pitches: pCount,
+              so: Number(r['奪三振']) || 0,
+              bbHbp: Number(r['与四死球']) || 0,
+              hitsAllowed: Number(r['被安打']) || 0,
+              runsAllowed: Number(r['失点']) || 0,
+              maxSpeed: maxSpd,
+              speedSum: avgSpd * spdCnt,
+              speedCount: spdCnt,
+              strikes,
+              firstPitches: firstP,
+              firstPitchStrikes: firstS
+            });
+          });
+        }
+
+        // 4. 球種別成績
+        const pitchTypeStats = [];
+        const ptSheetName = `${teamPrefix}_球種別成績`;
+        if (sheetNames.includes(ptSheetName)) {
+          XLSX.utils.sheet_to_json(wb.Sheets[ptSheetName]).forEach(r => {
+            const pName = String(r['投手名'] || '').trim();
+            const type = String(r['球種'] || '').trim();
+            if (!pName || !type || pName === '投手陣合計' || pName.includes('未登録') || pName.includes('未選択')) return;
+            const total = Number(r['投球数']) || 0;
+            if (total === 0) return;
+
+            const avgSpd = parseSpeedNumber(r['平均球速']);
+            const maxSpd = parseSpeedNumber(r['最高球速']);
+            const rTot = Number(r['対右打者(球数)']) || 0;
+            const rSRate = parsePctNumber(r['対右打者S率(%)']);
+            const lTot = Number(r['対左打者(球数)']) || 0;
+            const lSRate = parsePctNumber(r['対左打者S率(%)']);
+
+            pitchTypeStats.push({
+              pitcherName: pName,
+              pitchType: type,
+              total,
+              strikes: Number(r['ストライク数']) || 0,
+              swings: Number(r['空振り数']) || 0,
+              fouls: Number(r['ファール数']) || 0,
+              balls: Number(r['ボール数']) || 0,
+              speedSum: avgSpd > 0 ? avgSpd * total : 0,
+              speedCount: avgSpd > 0 ? total : 0,
+              maxSpeed: maxSpd,
+              rTotal: rTot,
+              rStrikes: rTot > 0 ? Math.round(rTot * rSRate / 100) : 0,
+              lTotal: lTot,
+              lStrikes: lTot > 0 ? Math.round(lTot * lSRate / 100) : 0
+            });
+          });
+        }
+
+        // 5. カウント配球
+        const countMix = {};
+        ALL_COUNTS.forEach(c => { countMix[c] = { total: 0, byType: {} }; });
+        const cmSheetName = `${teamPrefix}_カウント配球`;
+        if (sheetNames.includes(cmSheetName)) {
+          XLSX.utils.sheet_to_json(wb.Sheets[cmSheetName]).forEach(r => {
+            const c = String(r['カウント'] || '').trim();
+            if (!countMix[c]) return;
+            const tot = Number(r['総球数']) || 0;
+            countMix[c].total += tot;
+            if (tot > 0) {
+              Object.keys(r).forEach(col => {
+                if (col.endsWith('(%)')) {
+                  const pt = col.replace(/\(%\)$/, '');
+                  const pct = parsePctNumber(r[col]);
+                  const estCnt = Math.round(tot * pct / 100);
+                  countMix[c].byType[pt] = (countMix[c].byType[pt] || 0) + estCnt;
+                }
+              });
+            }
+          });
+        }
+
+        // 6. コースヒートマップ（球種別×打者左右別 3x3ゾーン）
+        const courseHeatmaps = [];
+        const chSheetName = sheetNames.includes(`${teamPrefix}_コースヒートマップ`)
+          ? `${teamPrefix}_コースヒートマップ`
+          : (sheetNames.includes(`${teamPrefix}_コース分布`) ? `${teamPrefix}_コース分布` : null);
+        if (chSheetName) {
+          XLSX.utils.sheet_to_json(wb.Sheets[chSheetName]).forEach(r => {
+            const pName = String(r['投手名'] || '').trim();
+            const type = String(r['球種'] || '').trim();
+            const handRaw = String(r['打者左右'] || r['左右'] || '').trim();
+            if (!pName || !type || !handRaw) return;
+            const hand = handRaw.includes('左') ? '左' : (handRaw.includes('右') ? '右' : handRaw);
+            const zones = ZONE_LABELS.map((z, idx) => {
+              return Number(r[z]) || Number(r[`コース_${z}`]) || Number(r[`ゾーン${idx + 1}`]) || Number(r[`Z${idx + 1}`]) || 0;
+            });
+            const total = zones.reduce((a, b) => a + b, 0);
+            if (total > 0) {
+              courseHeatmaps.push({ pitcherName: pName, pitchType: type, hand, zones });
+            }
+          });
+        }
+
+        // 7. イニング別球速
+        const inningSpeeds = [];
+        const isSheetName = `${teamPrefix}_イニング別球速`;
+        if (sheetNames.includes(isSheetName)) {
+          XLSX.utils.sheet_to_json(wb.Sheets[isSheetName]).forEach(r => {
+            const pName = String(r['投手名'] || '').trim();
+            const inn = parseInningNum(r['イニング'] || r['回']);
+            if (!pName || inn <= 0) return;
+            const avgSpd = parseSpeedNumber(r['平均球速']);
+            const maxSpd = parseSpeedNumber(r['最高球速']);
+            const cnt = Number(r['計測球数']) || Number(r['球数']) || (avgSpd > 0 ? 1 : 0);
+            if (avgSpd > 0 || maxSpd > 0) {
+              inningSpeeds.push({
+                pitcherName: pName,
+                inning: inn,
+                speedSum: avgSpd > 0 ? avgSpd * cnt : 0,
+                speedCount: avgSpd > 0 ? cnt : 0,
+                maxSpeed: maxSpd || avgSpd
+              });
+            }
+          });
+        }
+
+        teamsData[teamPrefix] = {
+          teamName: teamPrefix,
+          batters,
+          tendencies,
+          approachByPlayer,
+          countAvgByPlayer,
+          pitchers,
+          pitchTypeStats,
+          countMix,
+          courseHeatmaps,
+          inningSpeeds
+        };
+      });
+
+      return {
+        id: `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        fileName,
+        date: matchDate,
+        title: matchTitle,
+        hasTendency: tendencySheets.length > 0,
+        hasPitchType: pitchTypeSheets.length > 0,
+        hasCourseHeatmap: courseHeatSheets.length > 0,
+        hasInningSpeed: inningSpeedSheets.length > 0,
+        enabled: true,
+        teams: teamsData
+      };
+    }
+
+    // --- 試合リスト管理UI ---
+    function renderImportMatchList() {
+      const container = document.getElementById('imported-match-list');
+      document.getElementById('match-count-badge').innerText = importedMatches.length;
+
+      if (importedMatches.length === 0) {
+        container.innerHTML = `<div class="text-xs text-slate-400 text-center py-6">まだ試合Excelが読み込まれていません。上のボタンからファイルを選択してください。</div>`;
+        return;
+      }
+
+      container.innerHTML = importedMatches.map((m, idx) => {
+        const teamNames = Object.keys(m.teams).join(' vs ');
+        const badges = [];
+        if (m.hasTendency) badges.push(`<span class="text-[10px] bg-sky-900/90 text-sky-200 border border-sky-600 px-1.5 py-0.5 rounded font-bold">打者傾向あり</span>`);
+        if (m.hasPitchType) badges.push(`<span class="text-[10px] bg-purple-900/90 text-purple-200 border border-purple-600 px-1.5 py-0.5 rounded font-bold">球種別S率あり</span>`);
+        if (m.hasCourseHeatmap) badges.push(`<span class="text-[10px] bg-amber-900/90 text-amber-200 border border-amber-600 px-1.5 py-0.5 rounded font-bold">コース分布あり</span>`);
+        if (m.hasInningSpeed) badges.push(`<span class="text-[10px] bg-cyan-900/90 text-cyan-200 border border-cyan-600 px-1.5 py-0.5 rounded font-bold">イニング球速あり</span>`);
+
+        return `
+          <div class="flex flex-wrap items-center justify-between gap-2 bg-black/35 border ${m.enabled ? 'border-emerald-700/80' : 'border-slate-800 opacity-60'} rounded-lg px-3 py-2">
+            <label class="flex items-center gap-2.5 cursor-pointer flex-1 min-w-0">
+              <input type="checkbox" ${m.enabled ? 'checked' : ''} onchange="toggleMatchEnabled(${idx}, this.checked)" class="w-4 h-4 accent-amber-500">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="text-xs font-bold text-amber-300">${m.date}</span>
+                  <span class="text-xs font-bold text-white truncate">${m.title}</span>
+                  ${badges.join('')}
+                </div>
+                <div class="text-[10px] text-slate-400 truncate">ファイル: ${m.fileName}（収録チーム: ${teamNames}）</div>
+              </div>
+            </label>
+            <button onclick="removeMatch(${idx})" class="text-xs text-rose-400 hover:text-rose-300 px-2 py-1 rounded border border-rose-900/60 hover:bg-rose-950/50">
+              削除
+            </button>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function toggleMatchEnabled(idx, checked) {
+      importedMatches[idx].enabled = checked;
+      saveMatchesStorage(); refreshTeamDropdowns(); renderImportMatchList();
+    }
+    function toggleAllMatches(state) {
+      importedMatches.forEach(m => { m.enabled = state; });
+      saveMatchesStorage(); refreshTeamDropdowns(); renderImportMatchList();
+    }
+    function removeMatch(idx) {
+      if (!confirm(`「${importedMatches[idx].fileName}」を削除しますか？`)) return;
+      importedMatches.splice(idx, 1);
+      saveMatchesStorage(); refreshTeamDropdowns(); renderImportMatchList();
+    }
+    function clearAllMatches() {
+      if (!confirm('読み込んだすべての試合データを削除しますか？')) return;
+      importedMatches = [];
+      saveMatchesStorage(); refreshTeamDropdowns(); renderImportMatchList();
+    }
+
+    function refreshTeamDropdowns() {
+      const teamSet = new Set();
+      importedMatches.filter(m => m.enabled).forEach(m => { Object.keys(m.teams).forEach(t => teamSet.add(t)); });
+      const teams = Array.from(teamSet);
+      if (selectedTeamFilter !== '__ALL__' && !teams.includes(selectedTeamFilter)) selectedTeamFilter = '__ALL__';
+
+      const optionsHTML = [
+        `<option value="__ALL__" ${selectedTeamFilter === '__ALL__' ? 'selected' : ''}>全チーム表示（${teams.length}チーム）</option>`,
+        ...teams.map(t => `<option value="${t}" ${selectedTeamFilter === t ? 'selected' : ''}>${t}</option>`)
+      ].join('');
+
+      ['batter-team-select', 'tendency-team-select', 'pitcher-team-select'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = optionsHTML;
+      });
+    }
+
+    function onSelectTeamFilter(val) {
+      selectedTeamFilter = val;
+      selectedTendencyPlayer = '__ALL__';
+      selectedMixPitcher = '__ALL__';
+      ['batter-team-select', 'tendency-team-select', 'pitcher-team-select'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = val;
+      });
+      renderBatterPage();
+      renderTendencyPage();
+      renderPitcherPage();
+    }
+
+    // --- 通算集計エンジン ---
+    function aggregateCumulativeData() {
+      const activeMatches = importedMatches.filter(m => m.enabled);
+      const batterMap = new Map();
+      const tendencyMap = new Map();
+      const approachMap = new Map();
+      const countAvgMap = new Map();
+      const pitcherMap = new Map();
+      const pitchTypeListMap = new Map();
+      const courseHeatmapMap = new Map(); // key: `${team}__${pitcher}__${type}__${hand}`
+      const inningSpeedMap = new Map();   // key: `${team}__${pitcher}__${inning}`
+      const countMatrix = {};
+      ALL_COUNTS.forEach(c => { countMatrix[c] = { total: 0, byType: {} }; });
+
+      const ensureApproach = (teamName, name) => {
+        const key = `${teamName}__${name}`;
+        if (!approachMap.has(key)) {
+          approachMap.set(key, { firstPitchTotal: 0, firstPitchSwings: 0, firstStrikeTotal: 0, firstStrikeSwings: 0, totalSwings: 0, ballSwings: 0 });
+        }
+        return approachMap.get(key);
+      };
+      const ensureCountAvg = (teamName, name) => {
+        const key = `${teamName}__${name}`;
+        if (!countAvgMap.has(key)) {
+          const obj = {};
+          ALL_COUNTS.forEach(c => { obj[c] = { ab: 0, h: 0 }; });
+          countAvgMap.set(key, obj);
+        }
+        return countAvgMap.get(key);
+      };
+
+      activeMatches.forEach(match => {
+        Object.entries(match.teams).forEach(([teamName, tData]) => {
+          if (selectedTeamFilter !== '__ALL__' && teamName !== selectedTeamFilter) return;
+
+          // 打者成績
+          (tData.batters || []).forEach(b => {
+            const key = `${teamName}__${b.name}`;
+            if (!batterMap.has(key)) {
+              batterMap.set(key, { teamName, name: b.name, games: 0, pa: 0, ab: 0, h: 0, doubles: 0, triples: 0, hr: 0, bbHbp: 0, sacTotal: 0, so: 0, rbi: 0, ballSwings: 0, totalSwings: 0 });
+            }
+            const rec = batterMap.get(key);
+            if (b.pa > 0) rec.games += 1;
+            rec.pa += b.pa; rec.ab += b.ab; rec.h += b.h;
+            rec.doubles += b.doubles; rec.triples += b.triples; rec.hr += b.hr;
+            rec.bbHbp += b.bbHbp; rec.sacTotal += b.sacTotal; rec.so += b.so;
+            rec.rbi += b.rbi; rec.ballSwings += b.ballSwings; rec.totalSwings += (b.totalSwings || 0);
+
+            if ((b.firstPitchTotal || 0) > 0 || (b.firstStrikeTotal || 0) > 0) {
+              const ap = ensureApproach(teamName, b.name);
+              ap.firstPitchTotal += (b.firstPitchTotal || 0);
+              ap.firstPitchSwings += (b.firstPitchSwings || 0);
+              ap.firstStrikeTotal += (b.firstStrikeTotal || 0);
+              ap.firstStrikeSwings += (b.firstStrikeSwings || 0);
+            }
+          });
+
+          // 打者傾向
+          (tData.tendencies || []).forEach(t => {
+            const key = `${teamName}__${t.name}`;
+            if (!tendencyMap.has(key)) {
+              const initDir = {}; DIR_IDS.forEach(d => initDir[d] = 0);
+              const initDirType = {
+                left: { grounders: 0, flies: 0, singles: 0, xbh: 0 },
+                center: { grounders: 0, flies: 0, singles: 0, xbh: 0 },
+                right: { grounders: 0, flies: 0, singles: 0, xbh: 0 }
+              };
+              tendencyMap.set(key, { teamName, name: t.name, total: 0, hits: 0, left: 0, center: 0, right: 0, singles: 0, xbh: 0, grounders: 0, flies: 0, byDir: initDir, dirType: initDirType });
+            }
+            const trec = tendencyMap.get(key);
+            trec.total += t.total; trec.hits += t.hits;
+            trec.left += t.left; trec.center += t.center; trec.right += t.right;
+            trec.singles += t.singles; trec.xbh += t.xbh;
+            trec.grounders += t.grounders; trec.flies += t.flies;
+            DIR_IDS.forEach(d => { trec.byDir[d] += (t.byDir[d] || 0); });
+            if (t.dirType) {
+              ['left', 'center', 'right'].forEach(side => {
+                if (t.dirType[side]) {
+                  trec.dirType[side].grounders += (t.dirType[side].grounders || 0);
+                  trec.dirType[side].flies += (t.dirType[side].flies || 0);
+                  trec.dirType[side].singles += (t.dirType[side].singles || 0);
+                  trec.dirType[side].xbh += (t.dirType[side].xbh || 0);
+                }
+              });
+            }
+
+            if ((t.firstPitchTotal || 0) > 0 || (t.firstStrikeTotal || 0) > 0) {
+              const ap = ensureApproach(teamName, t.name);
+              ap.firstPitchTotal += (t.firstPitchTotal || 0);
+              ap.firstPitchSwings += (t.firstPitchSwings || 0);
+              ap.firstStrikeTotal += (t.firstStrikeTotal || 0);
+              ap.firstStrikeSwings += (t.firstStrikeSwings || 0);
+            }
+            if (t.countStats) {
+              const ca = ensureCountAvg(teamName, t.name);
+              Object.entries(t.countStats).forEach(([c, v]) => {
+                if (ca[c]) {
+                  ca[c].ab += (v.ab || 0);
+                  ca[c].h += (v.h || 0);
+                }
+              });
+            }
+          });
+
+          // 専用アプローチシート
+          Object.entries(tData.approachByPlayer || {}).forEach(([pName, apData]) => {
+            const ap = ensureApproach(teamName, pName);
+            ap.firstPitchTotal += (apData.firstPitchTotal || 0);
+            ap.firstPitchSwings += (apData.firstPitchSwings || 0);
+            ap.firstStrikeTotal += (apData.firstStrikeTotal || 0);
+            ap.firstStrikeSwings += (apData.firstStrikeSwings || 0);
+            ap.totalSwings += (apData.totalSwings || 0);
+            ap.ballSwings += (apData.ballSwings || 0);
+            if (batterMap.has(`${teamName}__${pName}`)) {
+              const bRec = batterMap.get(`${teamName}__${pName}`);
+              if (bRec.totalSwings === 0 && (apData.totalSwings || 0) > 0) {
+                bRec.totalSwings += apData.totalSwings;
+              }
+            }
+          });
+
+          // 専用カウント別打率シート
+          Object.entries(tData.countAvgByPlayer || {}).forEach(([pName, cObj]) => {
+            const ca = ensureCountAvg(teamName, pName);
+            Object.entries(cObj).forEach(([c, v]) => {
+              if (ca[c]) {
+                ca[c].ab += (v.ab || 0);
+                ca[c].h += (v.h || 0);
+              }
+            });
+          });
+
+          // 投手成績
+          (tData.pitchers || []).forEach(p => {
+            const key = `${teamName}__${p.name}`;
+            if (!pitcherMap.has(key)) {
+              pitcherMap.set(key, { teamName, name: p.name, games: 0, outs: 0, pitches: 0, so: 0, bbHbp: 0, hitsAllowed: 0, runsAllowed: 0, maxSpeed: 0, speedSum: 0, speedCount: 0, strikes: 0, firstPitches: 0, firstPitchStrikes: 0 });
+            }
+            const prec = pitcherMap.get(key);
+            if (p.pitches > 0 || p.outs > 0) prec.games += 1;
+            prec.outs += p.outs; prec.pitches += p.pitches; prec.so += p.so;
+            prec.bbHbp += p.bbHbp; prec.hitsAllowed += p.hitsAllowed; prec.runsAllowed += p.runsAllowed;
+            prec.strikes += p.strikes; prec.firstPitches += p.firstPitches; prec.firstPitchStrikes += p.firstPitchStrikes;
+            if (p.maxSpeed > prec.maxSpeed) prec.maxSpeed = p.maxSpeed;
+            prec.speedSum += p.speedSum; prec.speedCount += p.speedCount;
+          });
+
+          // 球種別成績
+          (tData.pitchTypeStats || []).forEach(pt => {
+            const key = `${teamName}__${pt.pitcherName}__${pt.pitchType}`;
+            if (!pitchTypeListMap.has(key)) {
+              pitchTypeListMap.set(key, { teamName, pitcherName: pt.pitcherName, pitchType: pt.pitchType, total: 0, strikes: 0, swings: 0, fouls: 0, balls: 0, speedSum: 0, speedCount: 0, maxSpeed: 0, rTotal: 0, rStrikes: 0, lTotal: 0, lStrikes: 0 });
+            }
+            const rec = pitchTypeListMap.get(key);
+            rec.total += pt.total; rec.strikes += pt.strikes; rec.swings += pt.swings;
+            rec.fouls += pt.fouls; rec.balls += pt.balls;
+            rec.speedSum += pt.speedSum; rec.speedCount += pt.speedCount;
+            if (pt.maxSpeed > rec.maxSpeed) rec.maxSpeed = pt.maxSpeed;
+            rec.rTotal += pt.rTotal; rec.rStrikes += pt.rStrikes;
+            rec.lTotal += pt.lTotal; rec.lStrikes += pt.lStrikes;
+          });
+
+          // カウント別配球
+          if (tData.countMix) {
+            ALL_COUNTS.forEach(c => {
+              const cm = tData.countMix[c];
+              if (!cm) return;
+              countMatrix[c].total += cm.total;
+              Object.entries(cm.byType || {}).forEach(([t, cnt]) => {
+                countMatrix[c].byType[t] = (countMatrix[c].byType[t] || 0) + cnt;
+              });
+            });
+          }
+
+          // コースヒートマップ
+          (tData.courseHeatmaps || []).forEach(ch => {
+            const key = `${teamName}__${ch.pitcherName}__${ch.pitchType}__${ch.hand}`;
+            if (!courseHeatmapMap.has(key)) {
+              courseHeatmapMap.set(key, { teamName, pitcherName: ch.pitcherName, pitchType: ch.pitchType, hand: ch.hand, zones: [0,0,0,0,0,0,0,0,0] });
+            }
+            const rec = courseHeatmapMap.get(key);
+            for (let i = 0; i < 9; i++) rec.zones[i] += (ch.zones[i] || 0);
+          });
+
+          // イニング別球速
+          (tData.inningSpeeds || []).forEach(is => {
+            const key = `${teamName}__${is.pitcherName}__${is.inning}`;
+            if (!inningSpeedMap.has(key)) {
+              inningSpeedMap.set(key, { teamName, pitcherName: is.pitcherName, inning: is.inning, speedSum: 0, speedCount: 0, maxSpeed: 0 });
+            }
+            const rec = inningSpeedMap.get(key);
+            rec.speedSum += is.speedSum;
+            rec.speedCount += is.speedCount;
+            if (is.maxSpeed > rec.maxSpeed) rec.maxSpeed = is.maxSpeed;
+          });
+        });
+      });
+
+      return {
+        batters: Array.from(batterMap.values()),
+        tendencies: Array.from(tendencyMap.values()),
+        approachMap,
+        countAvgMap,
+        pitchers: Array.from(pitcherMap.values()),
+        pitchTypeStats: Array.from(pitchTypeListMap.values()),
+        countMatrix,
+        courseHeatmaps: Array.from(courseHeatmapMap.values()),
+        inningSpeeds: Array.from(inningSpeedMap.values())
+      };
+    }
+
+    // --- 指標フォーマット ---
+    function formatRate3(num, den) { if (den <= 0) return '---'; const f = (num / den).toFixed(3); return f.startsWith('0.') ? f.slice(1) : f; }
+    function formatPct1(num, den) { return den <= 0 ? '---' : ((num / den) * 100).toFixed(1) + '%'; }
+    function formatInningsPitched(outs) { const full = Math.floor(outs / 3), rem = outs % 3; return rem === 0 ? `${full}` : (full > 0 ? `${full} ${rem}/3` : `${rem}/3`); }
+    function formatMaxSpeed(val) { return val && val > 0 ? `${val} km/h` : '---'; }
+    function formatAvgSpeed(sum, cnt) { return cnt && cnt > 0 ? `${(sum / cnt).toFixed(1)} km/h` : '---'; }
+
+    function calcBatterMetrics(b) {
+      const singles = Math.max(0, b.h - b.doubles - b.triples - b.hr);
+      const tb = singles + (b.doubles * 2) + (b.triples * 3) + (b.hr * 4);
+      const obpDen = b.ab + b.bbHbp + b.sacTotal;
+      const obp = obpDen > 0 ? (b.h + b.bbHbp) / obpDen : -1;
+      const slg = b.ab > 0 ? tb / b.ab : -1;
+      const ops = (obp >= 0 && slg >= 0) ? obp + slg : (obp >= 0 ? obp : slg);
+      const rcDen = b.ab + b.bbHbp;
+      const rc = rcDen > 0 ? ((b.h + b.bbHbp) * tb) / rcDen : 0;
+      const outsMade = Math.max(0, b.ab - b.h) + b.sacTotal;
+      const rc27 = outsMade > 0 ? (rc * 27) / outsMade : -1;
+      const totalSwings = b.totalSwings || 0;
+      const ballSwingPct = totalSwings > 0 ? (b.ballSwings / totalSwings) * 100 : -1;
+      return {
+        avg: b.ab > 0 ? b.h / b.ab : -1, obp, slg, ops, rc, rc27,
+        kPct: b.pa > 0 ? (b.so / b.pa) * 100 : -1,
+        bbPct: b.pa > 0 ? (b.bbHbp / b.pa) * 100 : -1,
+        bbPerK: b.so > 0 ? b.bbHbp / b.so : (b.bbHbp > 0 ? 999 : -1),
+        ballSwingPct,
+        avgStr: formatRate3(b.h, b.ab),
+        obpStr: obp >= 0 ? formatRate3(b.h + b.bbHbp, obpDen) : '---',
+        slgStr: slg >= 0 ? formatRate3(tb, b.ab) : '---',
+        opsStr: ops >= 0 ? (ops.toFixed(3).startsWith('0.') ? ops.toFixed(3).slice(1) : ops.toFixed(3)) : '---',
+        rcStr: b.pa > 0 ? rc.toFixed(2) : '---',
+        rc27Str: rc27 >= 0 ? rc27.toFixed(2) : '---',
+        kPctStr: formatPct1(b.so, b.pa),
+        bbPctStr: formatPct1(b.bbHbp, b.pa),
+        bbPerKStr: b.so > 0 ? (b.bbHbp / b.so).toFixed(2) : (b.bbHbp > 0 ? '∞' : '---'),
+        ballSwingPctStr: formatPct1(b.ballSwings, totalSwings)
+      };
+    }
+
+    // --- 野球場SVGベース ---
+    function buildBaseFieldSVG() {
+      return `
+        <svg viewBox="0 0 400 300" class="w-full h-full block">
+          <rect width="400" height="300" fill="#2b7a32" />
+          <path d="M 200 268 L 10 85 A 260 260 0 0 1 390 85 Z" fill="#348e3b" />
+          <path d="M 8 92 A 255 255 0 0 1 392 92" fill="none" stroke="#16421b" stroke-width="5" />
+          <polygon points="0,85 200,268 400,85 400,300 0,300" fill="#a87644" />
+          <path d="M 200 268 L 96 172 A 138 138 0 0 1 304 172 Z" fill="#b8844e" />
+          <polygon points="200,248 134,185 200,124 266,185" fill="#348e3b" />
+          <line x1="200" y1="268" x2="10" y2="85" stroke="#ffffff" stroke-width="2.2" />
+          <line x1="200" y1="268" x2="390" y2="85" stroke="#ffffff" stroke-width="2.2" />
+          <circle cx="200" cy="188" r="14" fill="#b8844e" />
+          <rect x="281" y="179" width="10" height="10" fill="#ffffff" transform="rotate(45 286 184)" />
+          <rect x="195" y="99" width="10" height="10" fill="#ffffff" transform="rotate(45 200 104)" />
+          <rect x="109" y="179" width="10" height="10" fill="#ffffff" transform="rotate(45 114 184)" />
+          <polygon points="194,262 206,262 206,268 200,273 194,268" fill="#ffffff" />
+        </svg>
+      `;
+    }
+
+    // --- 3x3 コースヒートマップHTML生成ヘルパー（印刷用＆画面用） ---
+    function getHeatColorPrint(cnt, maxCnt) {
+      if (cnt <= 0 || maxCnt <= 0) return { bg: '#f8fafc', fg: '#94a3b8' };
+      const r = cnt / maxCnt;
+      if (r >= 0.75) return { bg: '#dc2626', fg: '#ffffff' };
+      if (r >= 0.50) return { bg: '#f97316', fg: '#ffffff' };
+      if (r >= 0.25) return { bg: '#facc15', fg: '#0f172a' };
+      return { bg: '#bae6fd', fg: '#0c4a6e' };
+    }
+
+    function buildSingleZoneGridPrintHTML(title, zones) {
+      const total = zones.reduce((a, b) => a + b, 0);
+      const maxCnt = Math.max(1, ...zones);
+      const cells = zones.map((cnt) => {
+        const c = getHeatColorPrint(cnt, maxCnt);
+        const pct = total > 0 ? Math.round((cnt / total) * 100) + '%' : '-';
+        return `<div style="background:${c.bg}; color:${c.fg}; border:1px solid #cbd5e1; padding:4px 2px; text-align:center; line-height:1.15;">
+          <div style="font-size:9px; font-weight:800;">${cnt}</div>
+          <div style="font-size:7px;">${pct}</div>
+        </div>`;
+      }).join('');
+      return `
+        <div style="border:1px solid #94a3b8; border-radius:4px; padding:4px; background:#ffffff;" class="print-avoid-break">
+          <div style="font-size:8.5px; font-weight:bold; color:#1e293b; text-align:center; margin-bottom:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${title} <span style="color:#64748b; font-weight:normal;">(${total})</span></div>
+          <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:1px;">${cells}</div>
+        </div>`;
+    }
+
+    function buildInningSpeedSVGPrintHTML(innList) {
+      if (!innList || innList.length === 0) return '';
+      const sorted = [...innList].sort((a, b) => a.inning - b.inning);
+      const speeds = sorted.flatMap(d => [d.maxSpeed, d.speedCount > 0 ? d.speedSum / d.speedCount : 0]).filter(v => v > 0);
+      if (speeds.length === 0) return '';
+      const minS = Math.floor(Math.min(...speeds) / 5) * 5 - 5;
+      const maxS = Math.ceil(Math.max(...speeds) / 5) * 5 + 5;
+      const range = Math.max(10, maxS - minS);
+      const W = 520, H = 120, padL = 36, padR = 16, padT = 16, padB = 24;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const xOf = (i) => sorted.length === 1 ? padL + plotW / 2 : padL + (i / (sorted.length - 1)) * plotW;
+      const yOf = (s) => padT + plotH - ((s - minS) / range) * plotH;
+
+      const avgPts = sorted.map((d, i) => d.speedCount > 0 ? `${xOf(i)},${yOf(d.speedSum / d.speedCount)}` : null).filter(Boolean).join(' ');
+      const maxPts = sorted.map((d, i) => d.maxSpeed > 0 ? `${xOf(i)},${yOf(d.maxSpeed)}` : null).filter(Boolean).join(' ');
+
+      const yTicks = [minS, Math.round((minS + maxS) / 2), maxS].map(t => `
+        <line x1="${padL}" y1="${yOf(t)}" x2="${W - padR}" y2="${yOf(t)}" stroke="#e2e8f0" stroke-width="1" />
+        <text x="${padL - 4}" y="${yOf(t) + 3}" text-anchor="end" font-size="8" fill="#64748b">${t}</text>`).join('');
+
+      const xLabels = sorted.map((d, i) => `
+        <text x="${xOf(i)}" y="${H - 6}" text-anchor="middle" font-size="8.5" fill="#334155" font-weight="bold">${d.inning}回</text>`).join('');
+
+      const dots = sorted.map((d, i) => {
+        let out = '';
+        if (d.maxSpeed > 0) {
+          out += `<circle cx="${xOf(i)}" cy="${yOf(d.maxSpeed)}" r="3" fill="#d97706" />`;
+          out += `<text x="${xOf(i)}" y="${yOf(d.maxSpeed) - 5}" text-anchor="middle" font-size="7.5" fill="#b45309" font-weight="bold">${d.maxSpeed}</text>`;
+        }
+        if (d.speedCount > 0) {
+          const avg = d.speedSum / d.speedCount;
+          out += `<circle cx="${xOf(i)}" cy="${yOf(avg)}" r="3" fill="#0284c7" />`;
+        }
+        return out;
+      }).join('');
+
+      return `
+        <svg viewBox="0 0 ${W} ${H}" style="width:100%; height:auto; display:block; background:#f8fafc; border:1px solid #cbd5e1; border-radius:4px;">
+          ${yTicks}
+          ${maxPts ? `<polyline points="${maxPts}" fill="none" stroke="#d97706" stroke-width="2" />` : ''}
+          ${avgPts ? `<polyline points="${avgPts}" fill="none" stroke="#0284c7" stroke-width="2" />` : ''}
+          ${dots}
+          ${xLabels}
+          <text x="${W - padR}" y="11" text-anchor="end" font-size="8" fill="#b45309" font-weight="bold">● 最高球速  <tspan fill="#0284c7">● 平均球速</tspan></text>
+        </svg>`;
+    }
+
+    // --- 印刷用PDFレポートHTML生成（1打者分） ---
+    function buildSingleBatterPrintHTML(teamName, batterName, addPageBreak = false) {
+      const { batters, tendencies, approachMap, countAvgMap } = aggregateCumulativeData();
+      const key = `${teamName}__${batterName}`;
+      const b = batters.find(x => x.teamName === teamName && x.name === batterName) || {
+        teamName, name: batterName, games: 0, pa: 0, ab: 0, h: 0, doubles: 0, triples: 0, hr: 0, bbHbp: 0, sacTotal: 0, so: 0, rbi: 0, ballSwings: 0, totalSwings: 0
+      };
+      const m = calcBatterMetrics(b);
+      const initDir = {}; DIR_IDS.forEach(d => initDir[d] = 0);
+      const t = tendencies.find(x => x.teamName === teamName && x.name === batterName) || {
+        total: 0, hits: 0, left: 0, center: 0, right: 0, singles: 0, xbh: 0, grounders: 0, flies: 0, byDir: initDir
+      };
+      const ap = approachMap.get(key) || { firstPitchTotal: 0, firstPitchSwings: 0, firstStrikeTotal: 0, firstStrikeSwings: 0 };
+      const ca = countAvgMap.get(key) || {};
+      const today = new Date().toISOString().split('T')[0];
+
+      const maxInDir = Math.max(1, ...Object.values(t.byDir));
+      const fieldBadges = FIELD_DIRECTION_POSITIONS.map(pos => {
+        const cnt = t.byDir[pos.id] || 0;
+        const ratio = cnt / maxInDir;
+        let styleBg = '#e2e8f0'; let styleText = '#334155'; let styleBorder = '#94a3b8';
+        if (cnt > 0) {
+          if (ratio >= 0.7) { styleBg = '#dc2626'; styleText = '#ffffff'; styleBorder = '#7f1d1d'; }
+          else if (ratio >= 0.4) { styleBg = '#f59e0b'; styleText = '#000000'; styleBorder = '#b45309'; }
+          else { styleBg = '#0284c7'; styleText = '#ffffff'; styleBorder = '#0369a1'; }
+        }
+        return `
+          <div style="left:${pos.x}%; top:${pos.y}%; transform:translate(-50%,-50%); background:${styleBg}; color:${styleText}; border:2px solid ${styleBorder};"
+            class="absolute px-1.5 py-0.5 rounded-full text-center leading-tight min-w-[34px]">
+            <div style="font-size:8px; font-weight:bold;">${pos.label}</div>
+            <div style="font-size:10px; font-weight:800;">${cnt}</div>
+          </div>`;
+      }).join('');
+
+      const countRowsHTML = ALL_COUNTS.map(c => {
+        const item = ca[c] || { ab: 0, h: 0 };
+        const avgStr = item.ab > 0 ? formatRate3(item.h, item.ab) : '---';
+        return `
+          <div style="border:1px solid #cbd5e1; border-radius:4px; padding:4px 2px; background:#f8fafc;">
+            <div style="font-size:10px; font-weight:bold; color:#334155;">${c}</div>
+            <div style="font-size:12px; font-weight:800; color:#0f172a;">${avgStr}</div>
+            <div style="font-size:9px; color:#64748b;">(${item.h}/${item.ab})</div>
+          </div>`;
+      }).join('');
+
+      return `
+        <div class="${addPageBreak ? 'print-page-break' : ''}" style="color:#0f172a; font-family:sans-serif;">
+          <div style="display:flex; justify-content:space-between; align-items:flex-end; border-bottom:3px solid #065f46; padding-bottom:6px; margin-bottom:12px;">
+            <div>
+              <div style="font-size:11px; color:#065f46; font-weight:bold;">BaseBallScore Pro｜個人分析レポート</div>
+              <div style="font-size:22px; font-weight:900; color:#0f172a; margin-top:2px;">
+                ${b.name} <span style="font-size:13px; font-weight:bold; color:#475569; margin-left:6px;">[${b.teamName}]</span>
+              </div>
+            </div>
+            <div style="font-size:10px; color:#64748b; text-align:right;">出力日: ${today}<br>集計試合数: ${b.games}試合</div>
+          </div>
+
+          <div style="margin-bottom:12px;">
+            <div style="font-size:12px; font-weight:bold; color:#065f46; margin-bottom:4px;">■ 通算打撃成績</div>
+            <table style="width:100%; border-collapse:collapse; font-size:10px; text-align:center;">
+              <thead>
+                <tr style="background:#064e3b; color:#ffffff;">
+                  <th style="border:1px solid #064e3b; padding:4px;">試合</th>
+                  <th style="border:1px solid #064e3b; padding:4px;">打席</th>
+                  <th style="border:1px solid #064e3b; padding:4px;">打数</th>
+                  <th style="border:1px solid #064e3b; padding:4px;">安打</th>
+                  <th style="border:1px solid #064e3b; padding:4px;">打率</th>
+                  <th style="border:1px solid #064e3b; padding:4px;">出塁率</th>
+                  <th style="border:1px solid #064e3b; padding:4px;">長打率</th>
+                  <th style="border:1px solid #064e3b; padding:4px;">OPS</th>
+                  <th style="border:1px solid #064e3b; padding:4px;">RC</th>
+                  <th style="border:1px solid #064e3b; padding:4px;">RC27</th>
+                  <th style="border:1px solid #064e3b; padding:4px;">打点</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr style="background:#f8fafc; font-weight:bold; font-size:11px;">
+                  <td style="border:1px solid #cbd5e1; padding:5px;">${b.games}</td>
+                  <td style="border:1px solid #cbd5e1; padding:5px;">${b.pa}</td>
+                  <td style="border:1px solid #cbd5e1; padding:5px;">${b.ab}</td>
+                  <td style="border:1px solid #cbd5e1; padding:5px;">${b.h}</td>
+                  <td style="border:1px solid #cbd5e1; padding:5px; color:#b45309;">${m.avgStr}</td>
+                  <td style="border:1px solid #cbd5e1; padding:5px;">${m.obpStr}</td>
+                  <td style="border:1px solid #cbd5e1; padding:5px;">${m.slgStr}</td>
+                  <td style="border:1px solid #cbd5e1; padding:5px; color:#b45309;">${m.opsStr}</td>
+                  <td style="border:1px solid #cbd5e1; padding:5px;">${m.rcStr}</td>
+                  <td style="border:1px solid #cbd5e1; padding:5px;">${m.rc27Str}</td>
+                  <td style="border:1px solid #cbd5e1; padding:5px;">${b.rbi}</td>
+                </tr>
+              </tbody>
+            </table>
+            <table style="width:100%; border-collapse:collapse; font-size:10px; text-align:center; margin-top:4px;">
+              <thead>
+                <tr style="background:#e2e8f0; color:#1e293b;">
+                  <th style="border:1px solid #cbd5e1; padding:3px;">二塁打</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">三塁打</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">本塁打</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">四死球</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">三振</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">三振率</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">四球率</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">BB/K</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">ボール球スイング率</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td style="border:1px solid #cbd5e1; padding:4px;">${b.doubles}</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px;">${b.triples}</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px;">${b.hr}</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px;">${b.bbHbp}</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px;">${b.so}</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px;">${m.kPctStr}</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px;">${m.bbPctStr}</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px;">${m.bbPerKStr}</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px;">${m.ballSwingPctStr}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div style="margin-bottom:12px;">
+            <div style="font-size:12px; font-weight:bold; color:#065f46; margin-bottom:4px;">■ アプローチ指標（スイング傾向）</div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+              <div style="border:1px solid #cbd5e1; border-radius:6px; padding:8px; background:#f8fafc; display:flex; justify-content:space-between; align-items:center;">
+                <div>
+                  <div style="font-size:11px; font-weight:bold; color:#334155;">初球スイング率</div>
+                  <div style="font-size:9px; color:#64748b;">0-0カウントでのスイング割合</div>
+                </div>
+                <div style="text-align:right;">
+                  <div style="font-size:18px; font-weight:900; color:#6d28d9;">${formatPct1(ap.firstPitchSwings, ap.firstPitchTotal)}</div>
+                  <div style="font-size:9px; color:#64748b;">(${ap.firstPitchSwings} / ${ap.firstPitchTotal})</div>
+                </div>
+              </div>
+              <div style="border:1px solid #cbd5e1; border-radius:6px; padding:8px; background:#f8fafc; display:flex; justify-content:space-between; align-items:center;">
+                <div>
+                  <div style="font-size:11px; font-weight:bold; color:#334155;">ファーストストライクスイング率</div>
+                  <div style="font-size:9px; color:#64748b;">最初のストライク投球でのスイング割合</div>
+                </div>
+                <div style="text-align:right;">
+                  <div style="font-size:18px; font-weight:900; color:#4338ca;">${formatPct1(ap.firstStrikeSwings, ap.firstStrikeTotal)}</div>
+                  <div style="font-size:9px; color:#64748b;">(${ap.firstStrikeSwings} / ${ap.firstStrikeTotal})</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:grid; grid-template-columns:1.15fr 0.85fr; gap:12px; align-items:start;">
+            <div>
+              <div style="font-size:12px; font-weight:bold; color:#065f46; margin-bottom:4px;">■ カウント別打率（全12カウント）</div>
+              <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:5px; text-align:center;">
+                ${countRowsHTML}
+              </div>
+
+              <div style="font-size:12px; font-weight:bold; color:#065f46; margin-top:12px; margin-bottom:4px;">■ 3方向傾向 ＆ 打球タイプ</div>
+              <table style="width:100%; border-collapse:collapse; font-size:10px; text-align:center;">
+                <tr style="background:#e2e8f0; color:#1e293b;">
+                  <th style="border:1px solid #cbd5e1; padding:3px;">記録打球</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">左方向</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">中方向</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">右方向</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">ゴロ率</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">フライ率</th>
+                </tr>
+                <tr style="font-weight:bold;">
+                  <td style="border:1px solid #cbd5e1; padding:4px;">${t.total}本</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px;">${formatPct1(t.left, t.total)} (${t.left})</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px;">${formatPct1(t.center, t.total)} (${t.center})</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px;">${formatPct1(t.right, t.total)} (${t.right})</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px;">${formatPct1(t.grounders, t.total)}</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px;">${formatPct1(t.flies, t.total)}</td>
+                </tr>
+              </table>
+
+              <div style="font-size:12px; font-weight:bold; color:#065f46; margin-top:12px; margin-bottom:4px;">■ 打球方向 × 打球タイプ</div>
+              <table style="width:100%; border-collapse:collapse; font-size:10px; text-align:center;">
+                <thead>
+                  <tr style="background:#e2e8f0; color:#1e293b;">
+                    <th style="border:1px solid #cbd5e1; padding:3px;">方向</th>
+                    <th style="border:1px solid #cbd5e1; padding:3px;">ゴロ/併殺</th>
+                    <th style="border:1px solid #cbd5e1; padding:3px;">フライ/犠飛</th>
+                    <th style="border:1px solid #cbd5e1; padding:3px;">単打</th>
+                    <th style="border:1px solid #cbd5e1; padding:3px;">長打</th>
+                    <th style="border:1px solid #cbd5e1; padding:3px;">合計</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${(() => {
+                    const dt = t.dirType || {
+                      left: { grounders: 0, flies: 0, singles: 0, xbh: 0 },
+                      center: { grounders: 0, flies: 0, singles: 0, xbh: 0 },
+                      right: { grounders: 0, flies: 0, singles: 0, xbh: 0 }
+                    };
+                    const rows = [
+                      { label: '左方向', key: 'left', tot: t.left },
+                      { label: '中方向', key: 'center', tot: t.center },
+                      { label: '右方向', key: 'right', tot: t.right }
+                    ];
+                    const hasDetail = rows.some(r => dt[r.key].grounders + dt[r.key].flies + dt[r.key].singles + dt[r.key].xbh > 0);
+                    return rows.map(r => {
+                      const d = dt[r.key];
+                      const fmt = (val) => hasDetail ? `${val} (${formatPct1(val, r.tot)})` : '---';
+                      return `<tr>
+                        <td style="border:1px solid #cbd5e1; padding:3px; font-weight:bold; background:#f8fafc;">${r.label}</td>
+                        <td style="border:1px solid #cbd5e1; padding:3px;">${fmt(d.grounders)}</td>
+                        <td style="border:1px solid #cbd5e1; padding:3px;">${fmt(d.flies)}</td>
+                        <td style="border:1px solid #cbd5e1; padding:3px;">${fmt(d.singles)}</td>
+                        <td style="border:1px solid #cbd5e1; padding:3px;">${fmt(d.xbh)}</td>
+                        <td style="border:1px solid #cbd5e1; padding:3px; font-weight:bold;">${r.tot}本</td>
+                      </tr>`;
+                    }).join('');
+                  })()}
+                </tbody>
+              </table>
+            </div>
+
+            <div>
+              <div style="font-size:12px; font-weight:bold; color:#065f46; margin-bottom:4px;">■ 打球方向フィールド分布（全11方向）</div>
+              <div class="relative w-full aspect-[4/3] rounded overflow-hidden border border-slate-400" style="background:#235d28;">
+                ${buildBaseFieldSVG()}
+                ${fieldBadges}
+              </div>
+              <div style="font-size:9px; color:#64748b; text-align:center; margin-top:4px;">赤：集中 ／ 黄：中 ／ 青：少 ／ 灰：0本</div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // --- 印刷用PDFレポートHTML生成（1投手分：カウント別球種割合・イニング別球速・コースヒートマップ対応） ---
+    function buildSinglePitcherPrintHTML(teamName, pitcherName, addPageBreak = false) {
+      const { pitchers, pitchTypeStats, countMatrix, courseHeatmaps, inningSpeeds } = aggregateCumulativeData();
+      const p = pitchers.find(x => x.teamName === teamName && x.name === pitcherName) || {
+        teamName, name: pitcherName, games: 0, outs: 0, pitches: 0, so: 0, bbHbp: 0, hitsAllowed: 0, runsAllowed: 0,
+        maxSpeed: 0, speedSum: 0, speedCount: 0, strikes: 0, firstPitches: 0, firstPitchStrikes: 0
+      };
+      const whip = p.outs > 0 ? ((p.hitsAllowed + p.bbHbp) / (p.outs / 3)).toFixed(2) : '---';
+      const k9 = p.outs > 0 ? ((p.so * 27) / p.outs).toFixed(2) : '---';
+      const today = new Date().toISOString().split('T')[0];
+
+      // 球種別集計
+      const targetPtRows = pitchTypeStats.filter(r => r.teamName === teamName && r.pitcherName === pitcherName);
+      const byTypeMap = new Map();
+      let gTotal = 0, gStrikes = 0, gSwings = 0, gFouls = 0, gBalls = 0;
+      let gSpdSum = 0, gSpdCnt = 0, gMaxSpd = 0, gRTot = 0, gRStr = 0, gLTot = 0, gLStr = 0;
+
+      targetPtRows.forEach(r => {
+        if (!byTypeMap.has(r.pitchType)) {
+          byTypeMap.set(r.pitchType, { pitchType: r.pitchType, total: 0, strikes: 0, swings: 0, fouls: 0, balls: 0, speedSum: 0, speedCount: 0, maxSpeed: 0, rTotal: 0, rStrikes: 0, lTotal: 0, lStrikes: 0 });
+        }
+        const rec = byTypeMap.get(r.pitchType);
+        rec.total += r.total; rec.strikes += r.strikes; rec.swings += r.swings; rec.fouls += r.fouls; rec.balls += r.balls;
+        rec.speedSum += r.speedSum; rec.speedCount += r.speedCount;
+        if (r.maxSpeed > rec.maxSpeed) rec.maxSpeed = r.maxSpeed;
+        rec.rTotal += r.rTotal; rec.rStrikes += r.rStrikes;
+        rec.lTotal += r.lTotal; rec.lStrikes += r.lStrikes;
+
+        gTotal += r.total; gStrikes += r.strikes; gSwings += r.swings; gFouls += r.fouls; gBalls += r.balls;
+        gSpdSum += r.speedSum; gSpdCnt += r.speedCount;
+        if (r.maxSpeed > gMaxSpd) gMaxSpd = r.maxSpeed;
+        gRTot += r.rTotal; gRStr += r.rStrikes; gLTot += r.lTotal; gLStr += r.lStrikes;
+      });
+      const mergedList = Array.from(byTypeMap.values()).sort((a, b) => b.total - a.total);
+
+      const ptColorsHex = {
+        'ストレート': '#e11d48', 'ツーシーム': '#ea580c', 'スライダー': '#0284c7', 'カーブ': '#4f46e5',
+        'チェンジアップ': '#059669', 'シンカー': '#0d9488', 'シュート': '#d97706', 'フォーク': '#7c3aed'
+      };
+
+      const mixBarHTML = gTotal === 0
+        ? `<div style="font-size:10px; color:#64748b; padding:6px 0;">球種別データがありません（「_球種別成績」シート未収録）</div>`
+        : `
+          <div style="width:100%; height:14px; border-radius:999px; overflow:hidden; display:flex; background:#e2e8f0; border:1px solid #94a3b8; margin-bottom:6px;">
+            ${mergedList.map(t => `<div style="width:${(t.total / gTotal) * 100}%; background:${ptColorsHex[t.pitchType] || '#64748b'}; height:100%;"></div>`).join('')}
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:5px; font-size:9px; font-weight:bold;">
+            ${mergedList.map(t => `
+              <span style="display:inline-flex; align-items:center; gap:3px; border:1px solid #cbd5e1; border-radius:4px; padding:2px 6px; background:#f8fafc;">
+                <span style="display:inline-block; width:7px; height:7px; border-radius:50%; background:${ptColorsHex[t.pitchType] || '#64748b'};"></span>
+                ${t.pitchType}: ${formatPct1(t.total, gTotal)} (${t.total}球)
+              </span>`).join('')}
+          </div>`;
+
+      const ptRowsHTML = mergedList.length === 0
+        ? `<tr><td colspan="11" style="border:1px solid #cbd5e1; padding:8px; color:#64748b;">球種別データがありません</td></tr>`
+        : mergedList.map(r => `
+            <tr>
+              <td style="border:1px solid #cbd5e1; padding:3px 5px; text-align:left; font-weight:bold; background:#f8fafc;">${r.pitchType}</td>
+              <td style="border:1px solid #cbd5e1; padding:3px;">${r.total}</td>
+              <td style="border:1px solid #cbd5e1; padding:3px;">${formatPct1(r.total, gTotal)}</td>
+              <td style="border:1px solid #cbd5e1; padding:3px; font-weight:bold; color:#047857;">${formatPct1(r.strikes, r.total)}</td>
+              <td style="border:1px solid #cbd5e1; padding:3px; font-weight:bold; color:#6d28d9;">${formatPct1(r.swings, r.total)}</td>
+              <td style="border:1px solid #cbd5e1; padding:3px;">${r.fouls}</td>
+              <td style="border:1px solid #cbd5e1; padding:3px;">${r.balls}</td>
+              <td style="border:1px solid #cbd5e1; padding:3px; color:#0369a1;">${formatAvgSpeed(r.speedSum, r.speedCount)}</td>
+              <td style="border:1px solid #cbd5e1; padding:3px; font-weight:bold; color:#b45309;">${formatMaxSpeed(r.maxSpeed)}</td>
+              <td style="border:1px solid #cbd5e1; padding:3px;">${r.rTotal} (${formatPct1(r.rStrikes, r.rTotal)})</td>
+              <td style="border:1px solid #cbd5e1; padding:3px;">${r.lTotal} (${formatPct1(r.lStrikes, r.lTotal)})</td>
+            </tr>`).join('');
+
+      // カウント別球種割合テーブル（PDF出力用）
+      const activeCountTypes = [...PITCH_TYPES].filter(pt =>
+        ALL_COUNTS.some(c => (countMatrix[c]?.byType?.[pt] || 0) > 0)
+      );
+      ALL_COUNTS.forEach(c => {
+        Object.keys(countMatrix[c]?.byType || {}).forEach(t => {
+          if (!activeCountTypes.includes(t) && countMatrix[c].byType[t] > 0) activeCountTypes.push(t);
+        });
+      });
+      const totalCountPitches = ALL_COUNTS.reduce((s, c) => s + (countMatrix[c]?.total || 0), 0);
+      const countMixPrintHTML = totalCountPitches === 0
+        ? `<div style="font-size:9px; color:#64748b; padding:6px; border:1px solid #cbd5e1; border-radius:4px; background:#f8fafc;">カウント別配球データがありません（「_カウント配球」シート未収録）</div>`
+        : `<table style="width:100%; border-collapse:collapse; font-size:8.5px; text-align:center;">
+            <thead>
+              <tr style="background:#e2e8f0; color:#1e293b;">
+                <th style="border:1px solid #cbd5e1; padding:3px; text-align:left;">カウント</th>
+                <th style="border:1px solid #cbd5e1; padding:3px;">球数</th>
+                ${activeCountTypes.map(t => `<th style="border:1px solid #cbd5e1; padding:3px;">${t}</th>`).join('')}
+              </tr>
+            </thead>
+            <tbody>
+              ${ALL_COUNTS.map(c => {
+                const row = countMatrix[c] || { total: 0, byType: {} };
+                return `<tr>
+                  <td style="border:1px solid #cbd5e1; padding:2.5px 4px; text-align:left; font-weight:bold; background:#f8fafc;">${c}</td>
+                  <td style="border:1px solid #cbd5e1; padding:2.5px; font-weight:bold;">${row.total}</td>
+                  ${activeCountTypes.map(t => {
+                    const cnt = row.byType[t] || 0;
+                    if (row.total === 0) return `<td style="border:1px solid #cbd5e1; padding:2.5px; color:#94a3b8;">-</td>`;
+                    const pct = (cnt / row.total) * 100;
+                    const bg = pct >= 50 ? '#fef3c7' : (pct >= 30 ? '#f0f9ff' : '#ffffff');
+                    const fw = pct >= 40 ? 'bold' : 'normal';
+                    return `<td style="border:1px solid #cbd5e1; padding:2.5px; background:${bg}; font-weight:${fw};">${pct.toFixed(1)}%</td>`;
+                  }).join('')}
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table>`;
+
+      // イニング別球速（PDF出力用）
+      const pInnList = inningSpeeds.filter(x => x.teamName === teamName && x.pitcherName === pitcherName).sort((a, b) => a.inning - b.inning);
+      const inningSpeedPrintHTML = pInnList.length === 0
+        ? `<div style="font-size:9px; color:#64748b; padding:6px; border:1px solid #cbd5e1; border-radius:4px; background:#f8fafc;">イニング別球速データがありません（「_イニング別球速」シート未収録）</div>`
+        : `<div style="margin-bottom:4px;">${buildInningSpeedSVGPrintHTML(pInnList)}</div>
+           <table style="width:100%; border-collapse:collapse; font-size:8.5px; text-align:center;">
+             <thead>
+               <tr style="background:#e2e8f0; color:#1e293b;">
+                 <th style="border:1px solid #cbd5e1; padding:2.5px;">イニング</th>
+                 ${pInnList.map(d => `<th style="border:1px solid #cbd5e1; padding:2.5px;">${d.inning}回</th>`).join('')}
+               </tr>
+             </thead>
+             <tbody>
+               <tr>
+                 <td style="border:1px solid #cbd5e1; padding:2.5px; font-weight:bold; background:#f8fafc;">平均球速</td>
+                 ${pInnList.map(d => `<td style="border:1px solid #cbd5e1; padding:2.5px; color:#0369a1; font-weight:bold;">${formatAvgSpeed(d.speedSum, d.speedCount).replace(' km/h','')}</td>`).join('')}
+               </tr>
+               <tr>
+                 <td style="border:1px solid #cbd5e1; padding:2.5px; font-weight:bold; background:#f8fafc;">最高球速</td>
+                 ${pInnList.map(d => `<td style="border:1px solid #cbd5e1; padding:2.5px; color:#b45309; font-weight:bold;">${formatMaxSpeed(d.maxSpeed).replace(' km/h','')}</td>`).join('')}
+               </tr>
+             </tbody>
+           </table>`;
+
+      // 球種別×打者左右別 コースヒートマップ（PDF出力用）
+      const pCourseList = courseHeatmaps.filter(x => x.teamName === teamName && x.pitcherName === pitcherName);
+      const coursePrintHTML = pCourseList.length === 0
+        ? `<div style="font-size:9px; color:#64748b; padding:6px; border:1px solid #cbd5e1; border-radius:4px; background:#f8fafc;">コースヒートマップデータがありません（「_コースヒートマップ」シート未収録）</div>`
+        : `<div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:6px;">
+            ${pCourseList.map(ch => buildSingleZoneGridPrintHTML(`${ch.pitchType} / 対${ch.hand}`, ch.zones)).join('')}
+           </div>
+           <div style="font-size:8px; color:#64748b; text-align:right; margin-top:3px;">※色凡例：赤(多) ＞ 橙 ＞ 黄 ＞ 水色(少) ＞ 灰(0球)</div>`;
+
+      return `
+        <div class="${addPageBreak ? 'print-page-break' : ''}" style="color:#0f172a; font-family:sans-serif;">
+          <!-- タイトル -->
+          <div style="display:flex; justify-content:space-between; align-items:flex-end; border-bottom:3px solid #9f1239; padding-bottom:5px; margin-bottom:10px;">
+            <div>
+              <div style="font-size:10px; color:#9f1239; font-weight:bold;">BaseBallScore Pro｜個人投手分析レポート</div>
+              <div style="font-size:20px; font-weight:900; color:#0f172a; margin-top:1px;">
+                ${p.name} <span style="font-size:12px; font-weight:bold; color:#475569; margin-left:6px;">[${p.teamName}]</span>
+              </div>
+            </div>
+            <div style="font-size:9px; color:#64748b; text-align:right;">出力日: ${today}<br>登板試合数: ${p.games}試合</div>
+          </div>
+
+          <!-- 1. 主要通算投球成績 -->
+          <div style="margin-bottom:8px;" class="print-avoid-break">
+            <div style="font-size:11px; font-weight:bold; color:#9f1239; margin-bottom:3px;">■ 通算投手成績</div>
+            <table style="width:100%; border-collapse:collapse; font-size:9.5px; text-align:center;">
+              <thead>
+                <tr style="background:#881337; color:#ffffff;">
+                  <th style="border:1px solid #881337; padding:3px;">登板</th>
+                  <th style="border:1px solid #881337; padding:3px;">投球回</th>
+                  <th style="border:1px solid #881337; padding:3px;">球数</th>
+                  <th style="border:1px solid #881337; padding:3px;">奪三振</th>
+                  <th style="border:1px solid #881337; padding:3px;">与四死球</th>
+                  <th style="border:1px solid #881337; padding:3px;">被安打</th>
+                  <th style="border:1px solid #881337; padding:3px;">失点</th>
+                  <th style="border:1px solid #881337; padding:3px;">最高球速</th>
+                  <th style="border:1px solid #881337; padding:3px;">平均球速</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr style="background:#f8fafc; font-weight:bold; font-size:10.5px;">
+                  <td style="border:1px solid #cbd5e1; padding:4px;">${p.games}</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px; color:#b45309;">${formatInningsPitched(p.outs)}</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px;">${p.pitches}</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px; color:#0369a1;">${p.so}</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px;">${p.bbHbp}</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px;">${p.hitsAllowed}</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px; color:#be123c;">${p.runsAllowed}</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px; color:#b45309;">${formatMaxSpeed(p.maxSpeed)}</td>
+                  <td style="border:1px solid #cbd5e1; padding:4px; color:#0369a1;">${formatAvgSpeed(p.speedSum, p.speedCount)}</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-top:5px;">
+              <div style="border:1px solid #cbd5e1; border-radius:4px; padding:4px 6px; background:#f8fafc; text-align:center;">
+                <div style="font-size:9px; font-weight:bold; color:#475569;">WHIP</div>
+                <div style="font-size:14px; font-weight:900; color:#0f172a;">${whip}</div>
+              </div>
+              <div style="border:1px solid #cbd5e1; border-radius:4px; padding:4px 6px; background:#f8fafc; text-align:center;">
+                <div style="font-size:9px; font-weight:bold; color:#475569;">奪三振率 (K/9)</div>
+                <div style="font-size:14px; font-weight:900; color:#0369a1;">${k9}</div>
+              </div>
+              <div style="border:1px solid #cbd5e1; border-radius:4px; padding:4px 6px; background:#f8fafc; text-align:center;">
+                <div style="font-size:9px; font-weight:bold; color:#475569;">ストライク率</div>
+                <div style="font-size:14px; font-weight:900; color:#047857;">${formatPct1(p.strikes, p.pitches)}</div>
+              </div>
+              <div style="border:1px solid #cbd5e1; border-radius:4px; padding:4px 6px; background:#f8fafc; text-align:center;">
+                <div style="font-size:9px; font-weight:bold; color:#475569;">初球ストライク率</div>
+                <div style="font-size:14px; font-weight:900; color:#0f766e;">${formatPct1(p.firstPitchStrikes, p.firstPitches)}</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2. 球種割合バー & 3. 球種別詳細 -->
+          <div style="margin-bottom:8px;" class="print-avoid-break">
+            <div style="font-size:11px; font-weight:bold; color:#9f1239; margin-bottom:3px;">■ 通算 球種配分 ＆ 詳細成績（対象投球数: ${gTotal}球）</div>
+            <div style="border:1px solid #cbd5e1; border-radius:4px; padding:6px; background:#ffffff; margin-bottom:5px;">
+              ${mixBarHTML}
+            </div>
+            <table style="width:100%; border-collapse:collapse; font-size:8.5px; text-align:center;">
+              <thead>
+                <tr style="background:#e2e8f0; color:#1e293b;">
+                  <th style="border:1px solid #cbd5e1; padding:3px; text-align:left;">球種</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">球数</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">割合</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">S率</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">空振り率</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">ファール</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">ボール</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">平均球速</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">最高球速</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">対右(S率)</th>
+                  <th style="border:1px solid #cbd5e1; padding:3px;">対左(S率)</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${ptRowsHTML}
+              </tbody>
+              ${mergedList.length > 0 ? `
+              <tfoot>
+                <tr style="background:#f1f5f9; font-weight:bold;">
+                  <td style="border:1px solid #cbd5e1; padding:3px; text-align:left;">合計</td>
+                  <td style="border:1px solid #cbd5e1; padding:3px;">${gTotal}</td>
+                  <td style="border:1px solid #cbd5e1; padding:3px;">100.0%</td>
+                  <td style="border:1px solid #cbd5e1; padding:3px; color:#047857;">${formatPct1(gStrikes, gTotal)}</td>
+                  <td style="border:1px solid #cbd5e1; padding:3px; color:#6d28d9;">${formatPct1(gSwings, gTotal)}</td>
+                  <td style="border:1px solid #cbd5e1; padding:3px;">${gFouls}</td>
+                  <td style="border:1px solid #cbd5e1; padding:3px;">${gBalls}</td>
+                  <td style="border:1px solid #cbd5e1; padding:3px; color:#0369a1;">${formatAvgSpeed(gSpdSum, gSpdCnt)}</td>
+                  <td style="border:1px solid #cbd5e1; padding:3px; color:#b45309;">${formatMaxSpeed(gMaxSpd)}</td>
+                  <td style="border:1px solid #cbd5e1; padding:3px;">${gRTot} (${formatPct1(gRStr, gRTot)})</td>
+                  <td style="border:1px solid #cbd5e1; padding:3px;">${gLTot} (${formatPct1(gLStr, gLTot)})</td>
+                </tr>
+              </tfoot>` : ''}
+            </table>
+          </div>
+
+          <!-- 4. カウント別球種割合 -->
+          <div style="margin-bottom:8px;" class="print-avoid-break">
+            <div style="font-size:11px; font-weight:bold; color:#0369a1; margin-bottom:3px;">■ カウント別球種割合（全12カウント）</div>
+            ${countMixPrintHTML}
+          </div>
+
+          <!-- 5. イニング別球速 -->
+          <div style="margin-bottom:8px;" class="print-avoid-break">
+            <div style="font-size:11px; font-weight:bold; color:#0e7490; margin-bottom:3px;">■ イニング別球速推移（平均・最高）</div>
+            ${inningSpeedPrintHTML}
+          </div>
+
+          <!-- 6. 球種別×打者左右別 コースヒートマップ -->
+          <div style="margin-bottom:6px;" class="print-avoid-break">
+            <div style="font-size:11px; font-weight:bold; color:#b45309; margin-bottom:3px;">■ 球種別 × 打者左右別 コースヒートマップ（3×3ゾーン）</div>
+            ${coursePrintHTML}
+          </div>
+          <div style="font-size:8px; color:#64748b; text-align:right;">※通算平均球速は各試合の計測球数による加重平均です。</div>
+        </div>
+      `;
+    }
+
+    function exportPitcherPDF(teamName, pitcherName) {
+      const container = document.getElementById('print-report-container');
+      container.innerHTML = buildSinglePitcherPrintHTML(teamName, pitcherName, false);
+      const prevTitle = document.title;
+      document.title = `${pitcherName}_通算投手分析レポート`;
+      window.print();
+      document.title = prevTitle;
+    }
+
+    function updateSelectedPitcherPdfCount() {
+      const countEl = document.getElementById('selected-pitcher-pdf-count');
+      if (countEl) countEl.innerText = selectedPdfPitchers.size;
+      const boxes = Array.from(document.querySelectorAll('.pitcher-pdf-checkbox'));
+      const checkAllEl = document.getElementById('pitcher-pdf-check-all');
+      if (checkAllEl) {
+        if (boxes.length === 0) {
+          checkAllEl.checked = false;
+          checkAllEl.indeterminate = false;
+        } else {
+          const checkedCount = boxes.filter(cb => cb.checked).length;
+          checkAllEl.checked = checkedCount === boxes.length;
+          checkAllEl.indeterminate = checkedCount > 0 && checkedCount < boxes.length;
+        }
+      }
+    }
+
+    function togglePitcherPDFSelect(key, checked) {
+      if (checked) selectedPdfPitchers.add(key);
+      else selectedPdfPitchers.delete(key);
+      updateSelectedPitcherPdfCount();
+    }
+
+    function toggleAllDisplayedPitchersPDF(state) {
+      const boxes = document.querySelectorAll('.pitcher-pdf-checkbox');
+      boxes.forEach(cb => {
+        const key = cb.getAttribute('data-key');
+        cb.checked = state;
+        if (key) {
+          if (state) selectedPdfPitchers.add(key);
+          else selectedPdfPitchers.delete(key);
+        }
+      });
+      updateSelectedPitcherPdfCount();
+    }
+
+    function exportSelectedPitchersPDF() {
+      const { pitchers } = aggregateCumulativeData();
+      const targetPitchers = pitchers.filter(p => selectedPdfPitchers.has(`${p.teamName}__${p.name}`));
+      if (targetPitchers.length === 0) {
+        alert('PDF出力する投手が選択されていません。表のチェックボックスで投手を選択してください。');
+        return;
+      }
+      targetPitchers.sort((a, b) => b.outs - a.outs || b.pitches - a.pitches);
+      const container = document.getElementById('print-report-container');
+      container.innerHTML = targetPitchers.map((p, idx) => buildSinglePitcherPrintHTML(p.teamName, p.name, idx < targetPitchers.length - 1)).join('');
+      const prevTitle = document.title;
+      document.title = `選択投手(${targetPitchers.length}名)_通算分析レポート`;
+      window.print();
+      document.title = prevTitle;
+    }
+
+    function exportAllPitchersPDF() {
+      const { pitchers } = aggregateCumulativeData();
+      if (pitchers.length === 0) { alert('出力できる投手データがありません。'); return; }
+      pitchers.sort((a, b) => b.outs - a.outs || b.pitches - a.pitches);
+      const container = document.getElementById('print-report-container');
+      container.innerHTML = pitchers.map((p, idx) => buildSinglePitcherPrintHTML(p.teamName, p.name, idx < pitchers.length - 1)).join('');
+      const prevTitle = document.title;
+      document.title = `全投手_通算分析レポート`;
+      window.print();
+      document.title = prevTitle;
+    }
+
+    function exportSelectedMixPitcherPDF() {
+      const val = document.getElementById('cum-mix-pitcher-select').value;
+      if (!val || val === '__ALL__') {
+        exportAllPitchersPDF();
+        return;
+      }
+      const [teamName, pitcherName] = val.split('__');
+      exportPitcherPDF(teamName, pitcherName);
+    }
+
+    function exportBatterPDF(teamName, batterName) {
+      const container = document.getElementById('print-report-container');
+      container.innerHTML = buildSingleBatterPrintHTML(teamName, batterName, false);
+      const prevTitle = document.title;
+      document.title = `${batterName}_通算打者分析レポート`;
+      window.print();
+      document.title = prevTitle;
+    }
+
+    function updateSelectedPdfCount() {
+      const countEl = document.getElementById('selected-pdf-count');
+      if (countEl) countEl.innerText = selectedPdfBatters.size;
+      const boxes = Array.from(document.querySelectorAll('.batter-pdf-checkbox'));
+      const checkAllEl = document.getElementById('batter-pdf-check-all');
+      if (checkAllEl) {
+        if (boxes.length === 0) {
+          checkAllEl.checked = false;
+          checkAllEl.indeterminate = false;
+        } else {
+          const checkedCount = boxes.filter(cb => cb.checked).length;
+          checkAllEl.checked = checkedCount === boxes.length;
+          checkAllEl.indeterminate = checkedCount > 0 && checkedCount < boxes.length;
+        }
+      }
+    }
+
+    function toggleBatterPDFSelect(key, checked) {
+      if (checked) selectedPdfBatters.add(key);
+      else selectedPdfBatters.delete(key);
+      updateSelectedPdfCount();
+    }
+
+    function toggleAllDisplayedBattersPDF(state) {
+      const boxes = document.querySelectorAll('.batter-pdf-checkbox');
+      boxes.forEach(cb => {
+        const key = cb.getAttribute('data-key');
+        cb.checked = state;
+        if (key) {
+          if (state) selectedPdfBatters.add(key);
+          else selectedPdfBatters.delete(key);
+        }
+      });
+      updateSelectedPdfCount();
+    }
+
+    function exportSelectedBattersPDF() {
+      const { batters } = aggregateCumulativeData();
+      const targetBatters = batters.filter(b => selectedPdfBatters.has(`${b.teamName}__${b.name}`));
+      if (targetBatters.length === 0) {
+        alert('PDF出力する選手が選択されていません。表のチェックボックスで選手を選択してください。');
+        return;
+      }
+      targetBatters.sort((a, b) => b.pa - a.pa);
+      const container = document.getElementById('print-report-container');
+      container.innerHTML = targetBatters.map((b, idx) => buildSingleBatterPrintHTML(b.teamName, b.name, idx < targetBatters.length - 1)).join('');
+      const prevTitle = document.title;
+      document.title = `選択打者(${targetBatters.length}名)_通算分析レポート`;
+      window.print();
+      document.title = prevTitle;
+    }
+
+    function exportAllBattersPDF() {
+      const { batters } = aggregateCumulativeData();
+      if (batters.length === 0) { alert('出力できる打者データがありません。'); return; }
+      batters.sort((a, b) => b.pa - a.pa);
+      const container = document.getElementById('print-report-container');
+      container.innerHTML = batters.map((b, idx) => buildSingleBatterPrintHTML(b.teamName, b.name, idx < batters.length - 1)).join('');
+      const prevTitle = document.title;
+      document.title = `全打者_通算分析レポート`;
+      window.print();
+      document.title = prevTitle;
+    }
+
+    function exportSelectedTendencyPlayerPDF() {
+      const val = document.getElementById('tendency-player-select').value;
+      if (!val || val === '__ALL__') {
+        exportAllBattersPDF();
+        return;
+      }
+      const [teamName, batterName] = val.split('__');
+      exportBatterPDF(teamName, batterName);
+    }
+
+    // --- 画面2：通算打者成績ページ ---
+    function sortBattersBy(key) {
+      if (batterSortKey === key) batterSortAsc = !batterSortAsc;
+      else { batterSortKey = key; batterSortAsc = false; }
+      renderBatterPage();
+    }
+
+    function renderBatterPage() {
+      const { batters } = aggregateCumulativeData();
+      const keyword = (document.getElementById('batter-search-input').value || '').trim().toLowerCase();
+      const filtered = batters
+        .filter(b => !keyword || b.name.toLowerCase().includes(keyword) || b.teamName.toLowerCase().includes(keyword))
+        .map(b => ({ ...b, m: calcBatterMetrics(b) }));
+
+      filtered.sort((a, b) => {
+        const valA = a.hasOwnProperty(batterSortKey) ? a[batterSortKey] : a.m[batterSortKey];
+        const valB = b.hasOwnProperty(batterSortKey) ? b[batterSortKey] : b.m[batterSortKey];
+        return batterSortAsc ? valA - valB : valB - valA;
+      });
+
+      const bTot = filtered.reduce((acc, b) => {
+        acc.pa += b.pa; acc.ab += b.ab; acc.h += b.h; acc.doubles += b.doubles; acc.triples += b.triples; acc.hr += b.hr;
+        acc.bbHbp += b.bbHbp; acc.sacTotal += b.sacTotal; acc.so += b.so; acc.rbi += b.rbi; acc.ballSwings += b.ballSwings; acc.totalSwings += (b.totalSwings || 0);
+        return acc;
+      }, { pa: 0, ab: 0, h: 0, doubles: 0, triples: 0, hr: 0, bbHbp: 0, sacTotal: 0, so: 0, rbi: 0, ballSwings: 0, totalSwings: 0 });
+      const totM = calcBatterMetrics(bTot);
+
+      document.getElementById('cum-batter-summary').innerHTML = `
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded"><div class="text-base font-bold text-amber-400">${totM.avgStr}</div><div class="text-[10px] text-slate-400">通算打率 (${bTot.h}/${bTot.ab})</div></div>
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded"><div class="text-base font-bold text-emerald-300">${totM.obpStr}</div><div class="text-[10px] text-slate-400">通算出塁率</div></div>
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded"><div class="text-base font-bold text-amber-300">${totM.opsStr}</div><div class="text-[10px] text-slate-400">通算OPS (長打${totM.slgStr})</div></div>
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded"><div class="text-base font-bold text-cyan-300">${totM.rc27Str}</div><div class="text-[10px] text-slate-400">通算RC27 (RC:${totM.rcStr})</div></div>
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded"><div class="text-base font-bold text-sky-300">${bTot.rbi}</div><div class="text-[10px] text-slate-400">通算打点 / 本塁打${bTot.hr}</div></div>
+        <div class="border border-purple-800/80 bg-purple-950/30 p-2 rounded"><div class="text-base font-bold text-purple-300">${totM.ballSwingPctStr}</div><div class="text-[10px] text-purple-200">ボール球スイング率 (${bTot.ballSwings}/${bTot.totalSwings})</div></div>
+      `;
+
+      document.getElementById('cum-batter-tbody').innerHTML = filtered.length === 0
+        ? `<tr><td colspan="23" class="py-6 text-center text-slate-400">表示できる打者データがありません</td></tr>`
+        : filtered.map(b => {
+          const bKey = `${b.teamName}__${b.name}`;
+          const safeKey = bKey.replace(/'/g, "\'");
+          return `
+          <tr class="hover:bg-emerald-950/50 text-center">
+            <td class="py-2 px-2 sticky left-0 bg-[#0b1610] z-10 w-8">
+              <input type="checkbox" class="batter-pdf-checkbox w-3.5 h-3.5 accent-amber-500 cursor-pointer" data-key="${bKey.replace(/"/g, '&quot;')}" ${selectedPdfBatters.has(bKey) ? 'checked' : ''} onchange="toggleBatterPDFSelect('${safeKey}', this.checked)">
+            </td>
+            <td class="py-2 px-2 text-left sticky left-8 bg-[#0b1610] z-10 border-r border-emerald-900/60">${selectedTeamFilter === '__ALL__' ? `<span class="text-[10px] text-emerald-400 mr-1">[${b.teamName}]</span>` : ''}<span class="font-bold text-white">${b.name}</span></td>
+            <td class="py-1.5 px-2">
+              <button onclick="exportBatterPDF('${b.teamName.replace(/'/g, "\'")}', '${b.name.replace(/'/g, "\'")}')" class="bg-rose-800 hover:bg-rose-700 text-white text-[10px] font-bold px-2 py-1 rounded border border-rose-500/60">📄 PDF</button>
+            </td>
+            <td class="py-2 px-1.5 text-slate-300">${b.games}</td><td class="py-2 px-1.5 text-slate-300">${b.pa}</td><td class="py-2 px-1.5 text-slate-200">${b.ab}</td><td class="py-2 px-1.5 font-bold text-amber-300">${b.h}</td>
+            <td class="py-2 px-2 font-bold text-amber-300">${b.m.avgStr}</td><td class="py-2 px-2 text-emerald-300">${b.m.obpStr}</td><td class="py-2 px-2 text-emerald-300">${b.m.slgStr}</td>
+            <td class="py-2 px-2 font-bold text-amber-400">${b.m.opsStr}</td><td class="py-2 px-2 text-cyan-300">${b.m.rcStr}</td><td class="py-2 px-2 font-bold text-cyan-300">${b.m.rc27Str}</td>
+            <td class="py-2 px-1.5 font-bold text-sky-300">${b.rbi}</td><td class="py-2 px-1.5">${b.doubles}</td><td class="py-2 px-1.5">${b.triples}</td><td class="py-2 px-1.5">${b.hr}</td>
+            <td class="py-2 px-1.5">${b.bbHbp}</td><td class="py-2 px-1.5">${b.so}</td><td class="py-2 px-2 text-rose-300">${b.m.kPctStr}</td><td class="py-2 px-2 text-sky-300">${b.m.bbPctStr}</td>
+            <td class="py-2 px-2 text-indigo-300">${b.m.bbPerKStr}</td><td class="py-2 px-2 font-bold text-purple-300">${b.m.ballSwingPctStr}</td>
+          </tr>`;
+        }).join('');
+
+      document.getElementById('cum-batter-tfoot').innerHTML = `
+        <tr class="text-center">
+          <td class="py-2 px-2 sticky left-0 bg-emerald-950 z-10 w-8"></td>
+          <td class="py-2 px-2 text-left text-white sticky left-8 bg-emerald-950 z-10 border-r border-emerald-800">通算合計</td>
+          <td class="py-2 px-2 text-slate-400">-</td>
+          <td class="py-2 px-1.5">-</td><td class="py-2 px-1.5 text-white">${bTot.pa}</td><td class="py-2 px-1.5 text-white">${bTot.ab}</td><td class="py-2 px-1.5">${bTot.h}</td>
+          <td class="py-2 px-2">${totM.avgStr}</td><td class="py-2 px-2 text-emerald-300">${totM.obpStr}</td><td class="py-2 px-2 text-emerald-300">${totM.slgStr}</td>
+          <td class="py-2 px-2 text-amber-400">${totM.opsStr}</td><td class="py-2 px-2 text-cyan-300">${totM.rcStr}</td><td class="py-2 px-2 text-cyan-300">${totM.rc27Str}</td>
+          <td class="py-2 px-1.5 text-sky-300">${bTot.rbi}</td><td class="py-2 px-1.5 text-white">${bTot.doubles}</td><td class="py-2 px-1.5 text-white">${bTot.triples}</td><td class="py-2 px-1.5 text-white">${bTot.hr}</td>
+          <td class="py-2 px-1.5 text-white">${bTot.bbHbp}</td><td class="py-2 px-1.5 text-white">${bTot.so}</td><td class="py-2 px-2 text-rose-300">${totM.kPctStr}</td><td class="py-2 px-2 text-sky-300">${totM.bbPctStr}</td>
+          <td class="py-2 px-2 text-indigo-300">${totM.bbPerKStr}</td><td class="py-2 px-2 text-purple-300">${totM.ballSwingPctStr}</td>
+        </tr>`;
+      updateSelectedPdfCount();
+    }
+
+    // --- 画面3：通算打者傾向専用ページ ---
+    function selectTendencyPlayerFromTable(key) {
+      selectedTendencyPlayer = key;
+      document.getElementById('tendency-player-select').value = key;
+      renderTendencyPageDetail();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function renderTendencyPage() {
+      const { tendencies } = aggregateCumulativeData();
+      tendencies.sort((a, b) => b.total - a.total);
+
+      const sel = document.getElementById('tendency-player-select');
+      const keys = tendencies.map(t => `${t.teamName}__${t.name}`);
+      if (selectedTendencyPlayer !== '__ALL__' && !keys.includes(selectedTendencyPlayer)) selectedTendencyPlayer = '__ALL__';
+
+      sel.innerHTML = [
+        `<option value="__ALL__" ${selectedTendencyPlayer === '__ALL__' ? 'selected' : ''}>全打者合計（チーム傾向）</option>`,
+        ...tendencies.map(t => {
+          const k = `${t.teamName}__${t.name}`;
+          const label = selectedTeamFilter === '__ALL__' ? `[${t.teamName}] ${t.name} (${t.total}本)` : `${t.name} (${t.total}本)`;
+          return `<option value="${k}" ${selectedTendencyPlayer === k ? 'selected' : ''}>${label}</option>`;
+        })
+      ].join('');
+
+      const initDir = {}; DIR_IDS.forEach(d => initDir[d] = 0);
+      const tTot = tendencies.reduce((acc, t) => {
+        acc.total += t.total; acc.hits += t.hits;
+        acc.left += t.left; acc.center += t.center; acc.right += t.right;
+        acc.singles += t.singles; acc.xbh += t.xbh;
+        acc.grounders += t.grounders; acc.flies += t.flies;
+        DIR_IDS.forEach(d => acc.byDir[d] += (t.byDir[d] || 0));
+        return acc;
+      }, { total: 0, hits: 0, left: 0, center: 0, right: 0, singles: 0, xbh: 0, grounders: 0, flies: 0, byDir: initDir });
+
+      document.getElementById('cum-tendency-tbody').innerHTML = tendencies.length === 0
+        ? `<tr><td colspan="23" class="py-6 text-center text-slate-400">打者傾向データがまだありません（新バージョンのExcelを読み込んでください）</td></tr>`
+        : tendencies.map(t => {
+          const k = `${t.teamName}__${t.name}`;
+          return `
+            <tr class="hover:bg-emerald-950/50 text-center">
+              <td class="py-2 px-2 text-left sticky left-0 bg-[#0b1610] z-10 border-r border-emerald-900/60">
+                <button onclick="selectTendencyPlayerFromTable('${k}')" class="text-left hover:text-amber-300 hover:underline font-bold text-white">
+                  ${selectedTeamFilter === '__ALL__' ? `<span class="text-[10px] text-emerald-400 mr-1">[${t.teamName}]</span>` : ''}${t.name}
+                </button>
+              </td>
+              <td class="py-1.5 px-2">
+                <button onclick="exportBatterPDF('${t.teamName.replace(/'/g, "\'")}', '${t.name.replace(/'/g, "\'")}')" class="bg-rose-800 hover:bg-rose-700 text-white text-[10px] font-bold px-2 py-0.5 rounded border border-rose-500/60">PDF</button>
+              </td>
+              <td class="py-2 px-1.5 font-bold text-amber-300">${t.total}</td>
+              <td class="py-2 px-1.5 font-bold text-sky-300">${t.hits}</td>
+              <td class="py-2 px-2 font-bold text-amber-300">${formatRate3(t.hits, t.total)}</td>
+              <td class="py-2 px-2 text-amber-200">${formatPct1(t.left, t.total)}</td>
+              <td class="py-2 px-2 text-emerald-200">${formatPct1(t.center, t.total)}</td>
+              <td class="py-2 px-2 text-sky-200">${formatPct1(t.right, t.total)}</td>
+              <td class="py-2 px-1.5">${t.singles}</td>
+              <td class="py-2 px-1.5">${t.xbh}</td>
+              <td class="py-2 px-2 text-sky-300">${formatPct1(t.grounders, t.total)}</td>
+              <td class="py-2 px-2 text-emerald-300">${formatPct1(t.flies, t.total)}</td>
+              ${DIR_IDS.map(d => `<td class="py-2 px-1.5 ${t.byDir[d] > 0 ? 'text-white font-bold' : 'text-slate-600'}">${t.byDir[d]}</td>`).join('')}
+            </tr>`;
+        }).join('');
+
+      document.getElementById('cum-tendency-tfoot').innerHTML = `
+        <tr class="text-center">
+          <td class="py-2 px-2 text-left text-white sticky left-0 bg-emerald-950 z-10 border-r border-emerald-800">通算合計</td>
+          <td class="py-2 px-2 text-slate-400">-</td>
+          <td class="py-2 px-1.5">${tTot.total}</td>
+          <td class="py-2 px-1.5 text-sky-300">${tTot.hits}</td>
+          <td class="py-2 px-2">${formatRate3(tTot.hits, tTot.total)}</td>
+          <td class="py-2 px-2 text-amber-200">${formatPct1(tTot.left, tTot.total)}</td>
+          <td class="py-2 px-2 text-emerald-200">${formatPct1(tTot.center, tTot.total)}</td>
+          <td class="py-2 px-2 text-sky-200">${formatPct1(tTot.right, tTot.total)}</td>
+          <td class="py-2 px-1.5 text-white">${tTot.singles}</td>
+          <td class="py-2 px-1.5 text-white">${tTot.xbh}</td>
+          <td class="py-2 px-2 text-sky-300">${formatPct1(tTot.grounders, tTot.total)}</td>
+          <td class="py-2 px-2 text-emerald-300">${formatPct1(tTot.flies, tTot.total)}</td>
+          ${DIR_IDS.map(d => `<td class="py-2 px-1.5 text-white">${tTot.byDir[d]}</td>`).join('')}
+        </tr>`;
+
+      renderTendencyPageDetail();
+    }
+
+    function renderTendencyPageDetail() {
+      const { tendencies, approachMap, countAvgMap } = aggregateCumulativeData();
+      const targetKey = document.getElementById('tendency-player-select').value;
+      selectedTendencyPlayer = targetKey;
+
+      const initDir = {}; DIR_IDS.forEach(d => initDir[d] = 0);
+      let targetData = { total: 0, hits: 0, left: 0, center: 0, right: 0, singles: 0, xbh: 0, grounders: 0, flies: 0, byDir: initDir };
+      let targetAp = { firstPitchTotal: 0, firstPitchSwings: 0, firstStrikeTotal: 0, firstStrikeSwings: 0 };
+      const targetCa = {}; ALL_COUNTS.forEach(c => { targetCa[c] = { ab: 0, h: 0 }; });
+      let titleText = '全打者合計（チーム傾向）';
+
+      if (targetKey === '__ALL__') {
+        tendencies.forEach(t => {
+          targetData.total += t.total; targetData.hits += t.hits;
+          targetData.left += t.left; targetData.center += t.center; targetData.right += t.right;
+          targetData.singles += t.singles; targetData.xbh += t.xbh;
+          targetData.grounders += t.grounders; targetData.flies += t.flies;
+          DIR_IDS.forEach(d => targetData.byDir[d] += (t.byDir[d] || 0));
+        });
+        approachMap.forEach(ap => {
+          targetAp.firstPitchTotal += ap.firstPitchTotal;
+          targetAp.firstPitchSwings += ap.firstPitchSwings;
+          targetAp.firstStrikeTotal += ap.firstStrikeTotal;
+          targetAp.firstStrikeSwings += ap.firstStrikeSwings;
+        });
+        countAvgMap.forEach(ca => {
+          ALL_COUNTS.forEach(c => {
+            targetCa[c].ab += (ca[c]?.ab || 0);
+            targetCa[c].h += (ca[c]?.h || 0);
+          });
+        });
+      } else {
+        const found = tendencies.find(t => `${t.teamName}__${t.name}` === targetKey);
+        if (found) {
+          targetData = found;
+          titleText = `${found.name}（${found.teamName}）`;
+        }
+        if (approachMap.has(targetKey)) targetAp = approachMap.get(targetKey);
+        if (countAvgMap.has(targetKey)) {
+          const ca = countAvgMap.get(targetKey);
+          ALL_COUNTS.forEach(c => { targetCa[c] = ca[c] || { ab: 0, h: 0 }; });
+        }
+      }
+
+      document.getElementById('tendency-field-title').innerText = `🗺️ ${titleText} 打球方向分布`;
+
+      document.getElementById('tendency-first-pitch-swing').innerHTML = targetAp.firstPitchTotal > 0
+        ? `<div class="text-lg font-bold text-purple-200">${formatPct1(targetAp.firstPitchSwings, targetAp.firstPitchTotal)}</div><div class="text-[10px] text-slate-400">(${targetAp.firstPitchSwings} / ${targetAp.firstPitchTotal})</div>`
+        : `<div class="text-lg font-bold text-slate-500">---</div><div class="text-[10px] text-slate-500">データ未収録</div>`;
+
+      document.getElementById('tendency-first-strike-swing').innerHTML = targetAp.firstStrikeTotal > 0
+        ? `<div class="text-lg font-bold text-indigo-200">${formatPct1(targetAp.firstStrikeSwings, targetAp.firstStrikeTotal)}</div><div class="text-[10px] text-slate-400">(${targetAp.firstStrikeSwings} / ${targetAp.firstStrikeTotal})</div>`
+        : `<div class="text-lg font-bold text-slate-500">---</div><div class="text-[10px] text-slate-500">データ未収録</div>`;
+
+      document.getElementById('tendency-count-avg-grid').innerHTML = ALL_COUNTS.map(c => {
+        const it = targetCa[c];
+        return `
+          <div class="bg-emerald-950/60 border border-emerald-800/80 rounded p-1.5">
+            <div class="text-[10px] text-emerald-300 font-bold">${c}</div>
+            <div class="text-xs font-bold ${it.ab > 0 ? 'text-amber-300' : 'text-slate-500'}">${formatRate3(it.h, it.ab)}</div>
+            <div class="text-[9px] text-slate-400">(${it.h}/${it.ab})</div>
+          </div>`;
+      }).join('');
+
+      document.getElementById('tendency-summary-cards').innerHTML = `
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded"><div class="text-base font-bold text-amber-400">${targetData.total}本</div><div class="text-[10px] text-slate-400">記録打球数</div></div>
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded"><div class="text-base font-bold text-sky-300">${formatRate3(targetData.hits, targetData.total)}</div><div class="text-[10px] text-slate-400">打球安打率 (${targetData.hits}本)</div></div>
+        <div class="border border-amber-700/80 bg-amber-950/30 p-2 rounded"><div class="text-base font-bold text-amber-300">${formatPct1(targetData.left, targetData.total)}</div><div class="text-[10px] text-amber-200">左方向 (${targetData.left}本)</div></div>
+        <div class="border border-emerald-700/80 bg-emerald-950/40 p-2 rounded"><div class="text-base font-bold text-emerald-300">${formatPct1(targetData.center, targetData.total)}</div><div class="text-[10px] text-emerald-200">中方向 (${targetData.center}本)</div></div>
+        <div class="border border-sky-700/80 bg-sky-950/30 p-2 rounded"><div class="text-base font-bold text-sky-300">${formatPct1(targetData.right, targetData.total)}</div><div class="text-[10px] text-sky-200">右方向 (${targetData.right}本)</div></div>
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded"><div class="text-base font-bold text-white">${formatPct1(targetData.grounders, targetData.total)} / ${formatPct1(targetData.flies, targetData.total)}</div><div class="text-[10px] text-slate-400">ゴロ率 / フライ率</div></div>
+      `;
+
+      const maxInDir = Math.max(1, ...Object.values(targetData.byDir));
+      const badgesHTML = FIELD_DIRECTION_POSITIONS.map(pos => {
+        const cnt = targetData.byDir[pos.id] || 0;
+        const ratio = cnt / maxInDir;
+        let bgClass = 'bg-slate-900/85 border-slate-500/80 text-slate-300';
+        if (cnt > 0) {
+          if (ratio >= 0.7) bgClass = 'bg-rose-600/95 border-amber-200 text-white shadow-lg scale-105';
+          else if (ratio >= 0.4) bgClass = 'bg-amber-500/95 border-white text-black shadow-md';
+          else bgClass = 'bg-sky-600/90 border-sky-200 text-white';
+        }
+        return `
+          <div style="left: ${pos.x}%; top: ${pos.y}%; transform: translate(-50%, -50%);"
+            class="absolute px-2 py-0.5 rounded-full border-2 text-center leading-tight min-w-[38px] ${bgClass}">
+            <div class="text-[9px] font-bold">${pos.label}</div>
+            <div class="text-[10px] font-extrabold">${cnt}</div>
+          </div>`;
+      }).join('');
+
+      document.getElementById('tendency-field-chart').innerHTML = `
+        <div class="relative w-full aspect-[4/3] rounded-lg overflow-hidden border border-emerald-600/80 shadow-inner select-none bg-[#235d28]">
+          ${buildBaseFieldSVG()}
+          ${badgesHTML}
+        </div>`;
+
+      const total = targetData.total;
+      const bar3El = document.getElementById('tendency-3dir-bar');
+      if (total === 0) {
+        bar3El.innerHTML = `<div class="text-xs text-slate-400 text-center py-2">データがありません</div>`;
+      } else {
+        const lP = ((targetData.left / total) * 100).toFixed(1);
+        const cP = ((targetData.center / total) * 100).toFixed(1);
+        const rP = ((targetData.right / total) * 100).toFixed(1);
+        bar3El.innerHTML = `
+          <div class="w-full h-5 rounded-full overflow-hidden flex bg-slate-900 border border-emerald-800">
+            <div style="width:${lP}%" class="bg-amber-500 h-full"></div>
+            <div style="width:${cP}%" class="bg-emerald-400 h-full"></div>
+            <div style="width:${rP}%" class="bg-sky-400 h-full"></div>
+          </div>
+          <div class="grid grid-cols-3 gap-2 text-center pt-2 text-xs">
+            <div class="bg-amber-500/15 border border-amber-500/50 rounded py-1.5"><div class="font-bold text-amber-300">${lP}% (${targetData.left}本)</div><div class="text-[10px] text-slate-300">左方向 (左・左中・三・遊)</div></div>
+            <div class="bg-emerald-500/15 border border-emerald-500/50 rounded py-1.5"><div class="font-bold text-emerald-300">${cP}% (${targetData.center}本)</div><div class="text-[10px] text-slate-300">中方向 (中・投・捕)</div></div>
+            <div class="bg-sky-500/15 border border-sky-500/50 rounded py-1.5"><div class="font-bold text-sky-300">${rP}% (${targetData.right}本)</div><div class="text-[10px] text-slate-300">右方向 (右・右中・二・一)</div></div>
+          </div>`;
+      }
+
+      document.getElementById('tendency-type-bar').innerHTML = `
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
+          <div class="bg-emerald-950/70 border border-emerald-800 rounded p-2.5"><div class="text-base font-bold text-amber-300">${targetData.singles}本</div><div class="text-[10px] text-slate-400">単打 (${formatPct1(targetData.singles, total)})</div></div>
+          <div class="bg-emerald-950/70 border border-emerald-800 rounded p-2.5"><div class="text-base font-bold text-rose-300">${targetData.xbh}本</div><div class="text-[10px] text-slate-400">長打 (${formatPct1(targetData.xbh, total)})</div></div>
+          <div class="bg-emerald-950/70 border border-emerald-800 rounded p-2.5"><div class="text-base font-bold text-sky-300">${targetData.grounders}本</div><div class="text-[10px] text-slate-400">ゴロ・併殺 (${formatPct1(targetData.grounders, total)})</div></div>
+          <div class="bg-emerald-950/70 border border-emerald-800 rounded p-2.5"><div class="text-base font-bold text-emerald-300">${targetData.flies}本</div><div class="text-[10px] text-slate-400">フライ・犠飛 (${formatPct1(targetData.flies, total)})</div></div>
+        </div>`;
+    }
+
+    // --- 画面4：通算投手・球種別S率＆カウント配球・イニング別球速・コースヒートマップ ---
+    function onSelectMixPitcher(val) {
+      selectedMixPitcher = val;
+      renderCumPitchTypeDetailSection();
+      renderCumInningSpeedSection();
+      renderCumCourseHeatmapSection();
+    }
+
+    function switchCountMode(mode) {
+      countViewMode = mode;
+      document.getElementById('btn-cmode-all').className = mode === 'all' ? 'px-2.5 py-1 rounded text-xs font-bold bg-sky-500 text-black' : 'px-2.5 py-1 rounded text-xs font-bold text-emerald-300 hover:bg-emerald-900';
+      document.getElementById('btn-cmode-sit').className = mode === 'situation' ? 'px-2.5 py-1 rounded text-xs font-bold bg-sky-500 text-black' : 'px-2.5 py-1 rounded text-xs font-bold text-emerald-300 hover:bg-emerald-900';
+      renderCumCountMixSection();
+    }
+
+    function renderPitcherPage() {
+      const { pitchers } = aggregateCumulativeData();
+      pitchers.sort((a, b) => b.outs - a.outs || b.pitches - a.pitches);
+
+      const pTot = pitchers.reduce((acc, p) => {
+        acc.outs += p.outs; acc.pitches += p.pitches; acc.so += p.so; acc.bbHbp += p.bbHbp;
+        acc.hitsAllowed += p.hitsAllowed; acc.runsAllowed += p.runsAllowed;
+        acc.strikes += p.strikes; acc.firstPitches += p.firstPitches; acc.firstPitchStrikes += p.firstPitchStrikes;
+        acc.speedSum += p.speedSum; acc.speedCount += p.speedCount;
+        if (p.maxSpeed > acc.maxSpeed) acc.maxSpeed = p.maxSpeed;
+        return acc;
+      }, { outs: 0, pitches: 0, so: 0, bbHbp: 0, hitsAllowed: 0, runsAllowed: 0, maxSpeed: 0, speedSum: 0, speedCount: 0, strikes: 0, firstPitches: 0, firstPitchStrikes: 0 });
+
+      const totWhip = pTot.outs > 0 ? ((pTot.hitsAllowed + pTot.bbHbp) / (pTot.outs / 3)).toFixed(2) : '---';
+      const totK9 = pTot.outs > 0 ? ((pTot.so * 27) / pTot.outs).toFixed(2) : '---';
+
+      document.getElementById('cum-pitcher-summary').innerHTML = `
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded"><div class="text-sm font-bold text-amber-300">${formatInningsPitched(pTot.outs)}</div><div class="text-[10px] text-slate-400">通算投球回</div></div>
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded"><div class="text-sm font-bold text-white">${pTot.pitches}</div><div class="text-[10px] text-slate-400">通算投球数</div></div>
+        <div class="border border-amber-700/80 bg-amber-950/30 p-2 rounded"><div class="text-sm font-bold text-amber-400">${formatMaxSpeed(pTot.maxSpeed)}</div><div class="text-[10px] text-amber-200">通算最高球速</div></div>
+        <div class="border border-cyan-800/80 bg-cyan-950/30 p-2 rounded"><div class="text-sm font-bold text-cyan-300">${formatAvgSpeed(pTot.speedSum, pTot.speedCount)}</div><div class="text-[10px] text-cyan-200">通算平均球速</div></div>
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded"><div class="text-sm font-bold text-slate-200">${formatPct1(pTot.strikes, pTot.pitches)}</div><div class="text-[10px] text-slate-400">ストライク率</div></div>
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded"><div class="text-sm font-bold text-emerald-300">${formatPct1(pTot.firstPitchStrikes, pTot.firstPitches)}</div><div class="text-[10px] text-slate-400">初球S率</div></div>
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded"><div class="text-sm font-bold text-sky-300">${pTot.so} <span class="text-[10px] font-normal">(K/9:${totK9})</span></div><div class="text-[10px] text-slate-400">通算奪三振</div></div>
+        <div class="border border-emerald-800 bg-emerald-950/60 p-2 rounded"><div class="text-sm font-bold text-rose-400">${totWhip}</div><div class="text-[10px] text-slate-400">通算WHIP (失点${pTot.runsAllowed})</div></div>
+      `;
+
+      document.getElementById('cum-pitcher-tbody').innerHTML = pitchers.length === 0
+        ? `<tr><td colspan="16" class="py-6 text-center text-slate-400">表示できる投手データがありません</td></tr>`
+        : pitchers.map(p => {
+          const pKey = `${p.teamName}__${p.name}`;
+          const safeKey = pKey.replace(/'/g, "\'");
+          const whip = p.outs > 0 ? ((p.hitsAllowed + p.bbHbp) / (p.outs / 3)).toFixed(2) : '---';
+          const k9 = p.outs > 0 ? ((p.so * 27) / p.outs).toFixed(2) : '---';
+          return `
+            <tr class="hover:bg-emerald-950/50 text-center">
+              <td class="py-2 px-2 sticky left-0 bg-[#0b1610] z-10 w-8">
+                <input type="checkbox" class="pitcher-pdf-checkbox w-3.5 h-3.5 accent-amber-500 cursor-pointer" data-key="${pKey.replace(/"/g, '&quot;')}" ${selectedPdfPitchers.has(pKey) ? 'checked' : ''} onchange="togglePitcherPDFSelect('${safeKey}', this.checked)">
+              </td>
+              <td class="py-2 px-2 text-left font-bold text-white sticky left-8 bg-[#0b1610] z-10 border-r border-emerald-900/60">${selectedTeamFilter === '__ALL__' ? `<span class="text-[10px] text-emerald-400 mr-1">[${p.teamName}]</span>` : ''}${p.name}</td>
+              <td class="py-1.5 px-2">
+                <button onclick="exportPitcherPDF('${p.teamName.replace(/'/g, "\'")}', '${p.name.replace(/'/g, "\'")}')" class="bg-rose-800 hover:bg-rose-700 text-white text-[10px] font-bold px-2 py-1 rounded border border-rose-500/60">📄 PDF</button>
+              </td>
+              <td class="py-2 px-2">${p.games}</td><td class="py-2 px-2 font-bold text-amber-300">${formatInningsPitched(p.outs)}</td>
+              <td class="py-2 px-2">${p.pitches}</td><td class="py-2 px-2 font-bold text-sky-300">${p.so}</td><td class="py-2 px-2">${p.bbHbp}</td>
+              <td class="py-2 px-2">${p.hitsAllowed}</td><td class="py-2 px-2 font-bold text-rose-400">${p.runsAllowed}</td>
+              <td class="py-2 px-2 font-bold text-amber-400">${formatMaxSpeed(p.maxSpeed)}</td><td class="py-2 px-2 font-bold text-cyan-300">${formatAvgSpeed(p.speedSum, p.speedCount)}</td>
+              <td class="py-2 px-2">${whip}</td><td class="py-2 px-2 text-sky-200">${k9}</td>
+              <td class="py-2 px-2">${formatPct1(p.strikes, p.pitches)}</td><td class="py-2 px-2 font-bold text-emerald-300">${formatPct1(p.firstPitchStrikes, p.firstPitches)}</td>
+            </tr>`;
+        }).join('');
+
+      document.getElementById('cum-pitcher-tfoot').innerHTML = `
+        <tr class="text-center">
+          <td class="py-2 px-2 sticky left-0 bg-emerald-950 z-10 w-8"></td>
+          <td class="py-2 px-2 text-left text-white sticky left-8 bg-emerald-950 z-10 border-r border-emerald-800">通算合計</td>
+          <td class="py-2 px-2 text-slate-400">-</td><td class="py-2 px-2">-</td>
+          <td class="py-2 px-2">${formatInningsPitched(pTot.outs)}</td><td class="py-2 px-2 text-white">${pTot.pitches}</td>
+          <td class="py-2 px-2 text-sky-300">${pTot.so}</td><td class="py-2 px-2 text-white">${pTot.bbHbp}</td>
+          <td class="py-2 px-2 text-white">${pTot.hitsAllowed}</td><td class="py-2 px-2 text-rose-400">${pTot.runsAllowed}</td>
+          <td class="py-2 px-2 text-amber-400">${formatMaxSpeed(pTot.maxSpeed)}</td><td class="py-2 px-2 text-cyan-300">${formatAvgSpeed(pTot.speedSum, pTot.speedCount)}</td>
+          <td class="py-2 px-2 text-white">${totWhip}</td><td class="py-2 px-2 text-sky-200">${totK9}</td>
+          <td class="py-2 px-2 text-slate-300">${formatPct1(pTot.strikes, pTot.pitches)}</td><td class="py-2 px-2 text-emerald-300">${formatPct1(pTot.firstPitchStrikes, pTot.firstPitches)}</td>
+        </tr>`;
+
+      const pSel = document.getElementById('cum-mix-pitcher-select');
+      const keys = pitchers.map(p => `${p.teamName}__${p.name}`);
+      if (selectedMixPitcher !== '__ALL__' && !keys.includes(selectedMixPitcher)) selectedMixPitcher = '__ALL__';
+
+      pSel.innerHTML = [
+        `<option value="__ALL__" ${selectedMixPitcher === '__ALL__' ? 'selected' : ''}>全投手合計</option>`,
+        ...pitchers.map(p => {
+          const k = `${p.teamName}__${p.name}`;
+          const label = selectedTeamFilter === '__ALL__' ? `[${p.teamName}] ${p.name} (${p.pitches}球)` : `${p.name} (${p.pitches}球)`;
+          return `<option value="${k}" ${selectedMixPitcher === k ? 'selected' : ''}>${label}</option>`;
+        })
+      ].join('');
+
+      renderCumPitchTypeDetailSection();
+      renderCumCountMixSection();
+      renderCumInningSpeedSection();
+      renderCumCourseHeatmapSection();
+      updateSelectedPitcherPdfCount();
+    }
+
+    function renderCumPitchTypeDetailSection() {
+      const { pitchTypeStats } = aggregateCumulativeData();
+      const targetRows = selectedMixPitcher === '__ALL__'
+        ? pitchTypeStats
+        : pitchTypeStats.filter(r => `${r.teamName}__${r.pitcherName}` === selectedMixPitcher);
+
+      const byTypeMap = new Map();
+      let grandTotal = 0, gStrikes = 0, gSwings = 0, gFouls = 0, gBalls = 0;
+      let gSpdSum = 0, gSpdCnt = 0, gMaxSpd = 0, gRTot = 0, gRStr = 0, gLTot = 0, gLStr = 0;
+
+      targetRows.forEach(r => {
+        if (!byTypeMap.has(r.pitchType)) {
+          byTypeMap.set(r.pitchType, { pitchType: r.pitchType, total: 0, strikes: 0, swings: 0, fouls: 0, balls: 0, speedSum: 0, speedCount: 0, maxSpeed: 0, rTotal: 0, rStrikes: 0, lTotal: 0, lStrikes: 0 });
+        }
+        const rec = byTypeMap.get(r.pitchType);
+        rec.total += r.total; rec.strikes += r.strikes; rec.swings += r.swings; rec.fouls += r.fouls; rec.balls += r.balls;
+        rec.speedSum += r.speedSum; rec.speedCount += r.speedCount;
+        if (r.maxSpeed > rec.maxSpeed) rec.maxSpeed = r.maxSpeed;
+        rec.rTotal += r.rTotal; rec.rStrikes += r.rStrikes;
+        rec.lTotal += r.lTotal; rec.lStrikes += r.lStrikes;
+
+        grandTotal += r.total; gStrikes += r.strikes; gSwings += r.swings; gFouls += r.fouls; gBalls += r.balls;
+        gSpdSum += r.speedSum; gSpdCnt += r.speedCount;
+        if (r.maxSpeed > gMaxSpd) gMaxSpd = r.maxSpeed;
+        gRTot += r.rTotal; gRStr += r.rStrikes; gLTot += r.lTotal; gLStr += r.lStrikes;
+      });
+
+      const mergedList = Array.from(byTypeMap.values()).sort((a, b) => b.total - a.total);
+      document.getElementById('cum-mix-total-badge').innerText = `通算対象投球数: ${grandTotal}球`;
+      document.getElementById('cum-mix-speed-badge').innerText = `通算MAX: ${formatMaxSpeed(gMaxSpd)} / 通算AVG: ${formatAvgSpeed(gSpdSum, gSpdCnt)}`;
+
+      const barContainer = document.getElementById('cum-mix-bar-container');
+      if (grandTotal === 0) {
+        barContainer.innerHTML = `<div class="text-xs text-slate-400 text-center py-2">球種別成績データがまだありません（「_球種別成績」シートを含むExcelを読み込んでください）</div>`;
+      } else {
+        const segs = mergedList.map(t => `<div style="width:${(t.total / grandTotal) * 100}%" class="${(PITCH_TYPE_COLORS[t.pitchType] || { bar: 'bg-slate-400' }).bar} h-full"></div>`).join('');
+        const legends = mergedList.map(t => {
+          const cObj = PITCH_TYPE_COLORS[t.pitchType] || { bar: 'bg-slate-400', badge: 'text-slate-200 border-slate-700 bg-slate-900' };
+          return `<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] font-bold ${cObj.badge}"><span class="w-2 h-2 rounded-full ${cObj.bar}"></span>${t.pitchType}: ${formatPct1(t.total, grandTotal)} (${t.total}球)</span>`;
+        }).join('');
+        barContainer.innerHTML = `<div class="w-full h-3.5 rounded-full overflow-hidden flex bg-slate-900 border border-emerald-800">${segs}</div><div class="flex flex-wrap gap-1.5 pt-1">${legends}</div>`;
+      }
+
+      document.getElementById('cum-pitchtype-detail-tbody').innerHTML = mergedList.length === 0
+        ? `<tr><td colspan="15" class="py-4 text-center text-slate-400">データがありません</td></tr>`
+        : mergedList.map(r => `
+          <tr class="hover:bg-emerald-950/50 text-center">
+            <td class="py-2 px-2 text-left sticky left-0 bg-[#0b1610] z-10 font-bold text-white">${r.pitchType}</td>
+            <td class="py-2 px-2 font-bold text-amber-300">${r.total}</td>
+            <td class="py-2 px-2">${formatPct1(r.total, grandTotal)}</td>
+            <td class="py-2 px-2 text-emerald-300">${r.strikes}</td>
+            <td class="py-2 px-2 font-bold text-emerald-300">${formatPct1(r.strikes, r.total)}</td>
+            <td class="py-2 px-2 text-purple-300">${r.swings}</td>
+            <td class="py-2 px-2 font-bold text-purple-300">${formatPct1(r.swings, r.total)}</td>
+            <td class="py-2 px-2">${r.fouls}</td>
+            <td class="py-2 px-2">${r.balls}</td>
+            <td class="py-2 px-2 text-cyan-300">${formatAvgSpeed(r.speedSum, r.speedCount)}</td>
+            <td class="py-2 px-2 text-amber-400">${formatMaxSpeed(r.maxSpeed)}</td>
+            <td class="py-2 px-2 text-amber-200">${r.rTotal}</td>
+            <td class="py-2 px-2 font-bold text-amber-200">${formatPct1(r.rStrikes, r.rTotal)}</td>
+            <td class="py-2 px-2 text-sky-200">${r.lTotal}</td>
+            <td class="py-2 px-2 font-bold text-sky-200">${formatPct1(r.lStrikes, r.lTotal)}</td>
+          </tr>`).join('');
+
+      document.getElementById('cum-pitchtype-detail-tfoot').innerHTML = `
+        <tr class="text-center">
+          <td class="py-2 px-2 text-left text-white sticky left-0 bg-emerald-950 z-10">全体合計</td>
+          <td class="py-2 px-2">${grandTotal}</td>
+          <td class="py-2 px-2 text-white">${grandTotal > 0 ? '100.0%' : '---'}</td>
+          <td class="py-2 px-2 text-emerald-300">${gStrikes}</td>
+          <td class="py-2 px-2 text-emerald-300">${formatPct1(gStrikes, grandTotal)}</td>
+          <td class="py-2 px-2 text-purple-300">${gSwings}</td>
+          <td class="py-2 px-2 text-purple-300">${formatPct1(gSwings, grandTotal)}</td>
+          <td class="py-2 px-2 text-white">${gFouls}</td>
+          <td class="py-2 px-2 text-white">${gBalls}</td>
+          <td class="py-2 px-2 text-cyan-300">${formatAvgSpeed(gSpdSum, gSpdCnt)}</td>
+          <td class="py-2 px-2 text-amber-400">${formatMaxSpeed(gMaxSpd)}</td>
+          <td class="py-2 px-2 text-amber-200">${gRTot}</td>
+          <td class="py-2 px-2 text-amber-200">${formatPct1(gRStr, gRTot)}</td>
+          <td class="py-2 px-2 text-sky-200">${gLTot}</td>
+          <td class="py-2 px-2 text-sky-200">${formatPct1(gLStr, gLTot)}</td>
+        </tr>`;
+    }
+
+    function renderCumCountMixSection() {
+      const { countMatrix } = aggregateCumulativeData();
+      const activeTypes = [...PITCH_TYPES];
+      ALL_COUNTS.forEach(c => { Object.keys(countMatrix[c].byType).forEach(t => { if (!activeTypes.includes(t)) activeTypes.push(t); }); });
+
+      document.getElementById('cum-mix-count-thead').innerHTML = `
+        <tr class="bg-emerald-950 text-emerald-300 border-b border-emerald-800 text-center">
+          <th class="py-2 px-2 text-left sticky left-0 bg-emerald-950 z-10 border-r border-emerald-800">${countViewMode === 'all' ? 'カウント (B-S)' : 'カウント状況'}</th>
+          <th class="py-2 px-2 text-amber-300">球数</th>
+          ${activeTypes.map(t => `<th class="py-2 px-2">${t}</th>`).join('')}
+        </tr>`;
+
+      const rows = countViewMode === 'all'
+        ? ALL_COUNTS.map(c => ({ label: c, row: countMatrix[c] }))
+        : COUNT_SITUATIONS.map(sit => {
+            const r = { total: 0, byType: {} };
+            sit.counts.forEach(c => {
+              r.total += countMatrix[c].total;
+              Object.entries(countMatrix[c].byType).forEach(([t, cnt]) => { r.byType[t] = (r.byType[t] || 0) + cnt; });
+            });
+            return { label: sit.label, row: r };
+          });
+
+      document.getElementById('cum-mix-count-tbody').innerHTML = rows.map(({ label, row }) => `
+        <tr class="hover:bg-emerald-950/50 text-center">
+          <td class="py-2 px-2 text-left sticky left-0 bg-[#0b1610] z-10 border-r border-emerald-900/60 font-bold text-sky-200">${label}</td>
+          <td class="py-2 px-2 font-bold ${row.total > 0 ? 'text-amber-300' : 'text-slate-600'}">${row.total}</td>
+          ${activeTypes.map(t => {
+            const cnt = row.byType[t] || 0;
+            if (row.total === 0) return `<td class="py-2 px-2 text-slate-600">---</td>`;
+            const pct = ((cnt / row.total) * 100).toFixed(1);
+            return `<td class="py-2 px-2 ${cnt > 0 && (cnt / row.total) >= 0.4 ? 'font-bold text-amber-300' : (cnt > 0 ? 'text-white' : 'text-slate-500')}">${pct}%</td>`;
+          }).join('')}
+        </tr>`).join('');
+    }
+
+    function renderCumInningSpeedSection() {
+      const { inningSpeeds } = aggregateCumulativeData();
+      const target = selectedMixPitcher === '__ALL__'
+        ? inningSpeeds
+        : inningSpeeds.filter(r => `${r.teamName}__${r.pitcherName}` === selectedMixPitcher);
+
+      const container = document.getElementById('cum-inning-speed-container');
+      if (target.length === 0) {
+        container.innerHTML = `<div class="text-xs text-slate-400 text-center py-3">イニング別球速データがまだありません（「_イニング別球速」シートを含むExcelを読み込んでください）</div>`;
+        return;
+      }
+      const byInn = new Map();
+      target.forEach(r => {
+        if (!byInn.has(r.inning)) byInn.set(r.inning, { inning: r.inning, speedSum: 0, speedCount: 0, maxSpeed: 0 });
+        const rec = byInn.get(r.inning);
+        rec.speedSum += r.speedSum; rec.speedCount += r.speedCount;
+        if (r.maxSpeed > rec.maxSpeed) rec.maxSpeed = r.maxSpeed;
+      });
+      const list = Array.from(byInn.values()).sort((a, b) => a.inning - b.inning);
+      container.innerHTML = `
+        <div class="mb-2">${buildInningSpeedSVGPrintHTML(list)}</div>
+        <table class="w-full text-xs text-center border-collapse whitespace-nowrap">
+          <thead>
+            <tr class="bg-emerald-950 text-emerald-300 border-b border-emerald-800">
+              <th class="py-1.5 px-2 text-left">イニング</th>
+              ${list.map(d => `<th class="py-1.5 px-2">${d.inning}回</th>`).join('')}
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="border-b border-emerald-900/50">
+              <td class="py-1.5 px-2 text-left font-bold text-cyan-300">平均球速</td>
+              ${list.map(d => `<td class="py-1.5 px-2 font-bold text-cyan-200">${formatAvgSpeed(d.speedSum, d.speedCount)}</td>`).join('')}
+            </tr>
+            <tr>
+              <td class="py-1.5 px-2 text-left font-bold text-amber-300">最高球速</td>
+              ${list.map(d => `<td class="py-1.5 px-2 font-bold text-amber-300">${formatMaxSpeed(d.maxSpeed)}</td>`).join('')}
+            </tr>
+          </tbody>
+        </table>`;
+    }
+
+    function renderCumCourseHeatmapSection() {
+      const { courseHeatmaps } = aggregateCumulativeData();
+      const target = selectedMixPitcher === '__ALL__'
+        ? courseHeatmaps
+        : courseHeatmaps.filter(r => `${r.teamName}__${r.pitcherName}` === selectedMixPitcher);
+
+      const container = document.getElementById('cum-course-heatmap-container');
+      if (target.length === 0) {
+        container.innerHTML = `<div class="text-xs text-slate-400 text-center py-3">コースヒートマップデータがまだありません（「_コースヒートマップ」シートを含むExcelを読み込んでください）</div>`;
+        return;
+      }
+      const byKey = new Map();
+      target.forEach(r => {
+        const k = `${r.pitchType}__${r.hand}`;
+        if (!byKey.has(k)) byKey.set(k, { pitchType: r.pitchType, hand: r.hand, zones: [0,0,0,0,0,0,0,0,0] });
+        const rec = byKey.get(k);
+        for (let i = 0; i < 9; i++) rec.zones[i] += (r.zones[i] || 0);
+      });
+      const list = Array.from(byKey.values());
+      container.innerHTML = `
+        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+          ${list.map(ch => buildSingleZoneGridPrintHTML(`${ch.pitchType} / 対${ch.hand}`, ch.zones)).join('')}
+        </div>`;
+    }
+
+    // --- 通算Excel出力 ---
+    function exportCumulativeExcel() {
+      if (typeof XLSX === 'undefined') { alert('Excelライブラリ読込中です。'); return; }
+      const { batters, tendencies, pitchers, pitchTypeStats } = aggregateCumulativeData();
+      if (batters.length === 0 && pitchers.length === 0) { alert('出力できるデータがありません。'); return; }
+      const wb = XLSX.utils.book_new();
+
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(batters.map(b => {
+        const m = calcBatterMetrics(b);
+        return { 'チーム': b.teamName, '選手名': b.name, '試合': b.games, '打席': b.pa, '打数': b.ab, '安打': b.h, '打率': m.avgStr, '出塁率': m.obpStr, '長打率': m.slgStr, 'OPS': m.opsStr, 'RC': m.rcStr, 'RC27': m.rc27Str, '打点': b.rbi, '二塁打': b.doubles, '三塁打': b.triples, '本塁打': b.hr, '四死球': b.bbHbp, '三振': b.so, '三振率': m.kPctStr, '四球率': m.bbPctStr, 'BB/K': m.bbPerKStr, 'ボール球スイング率': m.ballSwingPctStr };
+      })), '通算打者成績');
+
+      if (tendencies.length > 0) {
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(tendencies.map(t => {
+          const r = { 'チーム': t.teamName, '選手名': t.name, '記録打球数': t.total, '打球安打数': t.hits, '打球安打率': formatRate3(t.hits, t.total), '左方向(%)': formatPct1(t.left, t.total), '中方向(%)': formatPct1(t.center, t.total), '右方向(%)': formatPct1(t.right, t.total), '単打': t.singles, '長打': t.xbh, 'ゴロ/併殺': t.grounders, 'ゴロ率': formatPct1(t.grounders, t.total), 'フライ/犠飛': t.flies, 'フライ率': formatPct1(t.flies, t.total) };
+          DIR_IDS.forEach(d => { r[`方向_${d}`] = t.byDir[d]; });
+          return r;
+        })), '通算打者傾向');
+      }
+
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pitchers.map(p => ({
+        'チーム': p.teamName, '投手名': p.name, '登板': p.games, '投球回': formatInningsPitched(p.outs), '球数': p.pitches, '奪三振': p.so, '与四死球': p.bbHbp, '被安打': p.hitsAllowed, '失点': p.runsAllowed, '最高球速': formatMaxSpeed(p.maxSpeed), '平均球速': formatAvgSpeed(p.speedSum, p.speedCount), 'ストライク率': formatPct1(p.strikes, p.pitches)
+      }))), '通算投手成績');
+
+      if (pitchTypeStats.length > 0) {
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pitchTypeStats.map(r => ({
+          'チーム': r.teamName, '投手名': r.pitcherName, '球種': r.pitchType, '投球数': r.total, 'ストライク率': formatPct1(r.strikes, r.total), '空振り率': formatPct1(r.swings, r.total), '平均球速': formatAvgSpeed(r.speedSum, r.speedCount), '最高球速': formatMaxSpeed(r.maxSpeed), '対右S率': formatPct1(r.rStrikes, r.rTotal), '対左S率': formatPct1(r.lStrikes, r.lTotal)
+        }))), '通算球種別成績');
+      }
+
+      const today = new Date().toISOString().split('T')[0];
+      XLSX.writeFile(wb, `${today}_通算成績・傾向・配球まとめ.xlsx`);
+    }
+
+    // --- タブ切り替え ---
+    function switchTab(tab) {
+      ['import', 'batter', 'tendency', 'pitcher'].forEach(t => {
+        document.getElementById(`view-${t}`).classList.toggle('hidden', t !== tab);
+        document.getElementById(`tab-${t}`).className = t === tab
+          ? 'px-3 py-1.5 rounded bg-amber-500 text-black font-bold text-xs'
+          : 'px-3 py-1.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800 text-xs';
+      });
+      if (tab === 'batter') renderBatterPage();
+      if (tab === 'tendency') renderTendencyPage();
+      if (tab === 'pitcher') renderPitcherPage();
+    }
+
+    // 初期化
+    saveMatchesStorage();
+    refreshTeamDropdowns();
+    renderImportMatchList();
+  </script>
+</body>
+</html>
